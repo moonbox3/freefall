@@ -1,0 +1,4 @@
+module SessionFFI {
+    header "session.h"
+    export *
+}
