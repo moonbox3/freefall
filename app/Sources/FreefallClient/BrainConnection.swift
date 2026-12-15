@@ -2,8 +2,8 @@ import Foundation
 import CoreVideo
 import FreefallCore
 
-/// One WebSocket to the brain (`/v1/session`). Text frames are JSON
-/// envelopes, binary frames are media. Callbacks arrive on the main queue.
+/// One session over the in-process planner, WebRTC or the v1 WebSocket.
+/// Envelope and media callbacks arrive on the main queue.
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public let url: URL
     public var onEvent: ((Envelope) -> Void)?
@@ -28,10 +28,25 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 #endif
     }
 
-    private let local: LocalPlanner?
-    init(url: URL, model: String?, mode: InputMode) {
+    private let local: NativePlanner?
+    init(url: URL, model: String?, mode: InputMode, confirmations: Bool = true, vendor: String? = nil,
+         key: @escaping () -> String? = { nil }) {
         self.url = url
-        local = url.absoluteString == "native://ollama" ? LocalPlanner(model: model ?? "", mode: mode) : nil
+        let provider: NativeProvider?
+        switch url.absoluteString {
+        case "native://ollama":
+            provider = model.flatMap { $0.isEmpty ? nil : HTTPProvider(model: $0) }
+        case "native://planner":
+            if let vendor, let service = NativeHTTP(rawValue: vendor), let model, !model.isEmpty {
+                provider = HTTPProvider(model: model, vendor: service, key: key)
+            } else { provider = nil }
+#if FREEFALL_RTC
+        case "native://openai":
+            provider = model.flatMap { $0.isEmpty ? nil : RealtimeProvider(model: $0, key: key) }
+#endif
+        default: provider = nil
+        }
+        local = provider.map { NativePlanner(provider: $0, mode: mode, confirmations: confirmations) }
     }
     public convenience init(url: URL) { self.init(url: url, model: nil, mode: .dryRun) }
 
@@ -44,14 +59,22 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public func connect() {
         if url.scheme == "native" {
             guard let local else {
-                onClose?("Select Local, a model, and Guide or Dry-run for native Ollama.")
+                onClose?("Choose a supported native planner and model. Realtime needs make native.")
                 return
             }
             local.event = { [weak self] env in
-                DispatchQueue.main.async { [weak self] in self?.onEvent?(env) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.local?.canDeliver(env) == true else { return }
+                    self.onEvent?(env)
+                }
             }
-            isOpen = true
-            onOpen?()
+            local.connect(ready: { [weak self] in
+                self?.isOpen = true
+                self?.onOpen?()
+            }, failed: { [weak self] reason in
+                self?.isOpen = false
+                self?.onClose?(reason)
+            })
             return
         }
         if usesVideo {
@@ -114,7 +137,13 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func send(media: MediaFrame) {
-        guard local == nil else { return }
+        if let local {
+            if media.kind == .pcm16 {
+                if Thread.isMainThread { local.audio(media.payload) }
+                else { DispatchQueue.main.async { [weak local] in local?.audio(media.payload) } }
+            }
+            return
+        }
         sentFrames += 1
 #if FREEFALL_RTC
         if let rtc { rtc.send(media.encoded(), binary: true); return }

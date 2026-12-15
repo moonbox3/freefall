@@ -100,7 +100,7 @@ struct OnboardingView: View {
             return Copy(title: "Let Freefall use your apps", body: "Accessibility lets Freefall press buttons and type for you, and stop the moment you touch the mouse or keyboard.",
                         pane: "Privacy_Accessibility", waiting: "Waiting for Accessibility")
         case .model:
-            return Copy(title: "Pick a model", body: "Any provider works. Your key goes to the login Keychain and is handed only to the brain Freefall starts on this Mac.",
+            return Copy(title: "Pick a model", body: "Freefall saves your API key in your login Keychain and uses it to authenticate with the selected provider.",
                         pane: "", waiting: "")
         case .share:
             return Copy(title: "What Freefall sends", body: "", pane: "", waiting: "")

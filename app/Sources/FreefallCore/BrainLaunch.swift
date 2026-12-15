@@ -127,7 +127,7 @@ public enum BrainLaunch {
     /// An absolute WebSocket endpoint from the app's Brain settings.
     public static func sessionURL(_ value: String) -> URL? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "native://ollama" { return URL(string: trimmed) }
+        if ["native://ollama", "native://openai", "native://planner"].contains(trimmed) { return URL(string: trimmed) }
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(), ["ws", "wss", "rtc+https"].contains(scheme),
               let host = components.host, !host.isEmpty,

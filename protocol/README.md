@@ -128,3 +128,55 @@ The OpenAI Realtime planner reuses one connection per task. Each text/image
 turn provides its own input with conversation set to `none`. Abandoning a
 response closes that connection before another turn. Direct audio requests
 use a separate connection. Existing Live adapters keep their own sessions.
+
+## In-process planning
+
+The Mac app translates native requests into the same client events as its
+WebSocket adapter. The planner owns one active task, a revocable provider
+turn, a frame sequence, and at most one pending approval or receipt. Swift
+runs the task loop. The Rust ledger in the native build checks command
+transitions and observation generations. Python is outside this path.
+
+Dry-run simulates a bounded plan. Guide accepts presentation commands only.
+Acting modes accept a single command per inference turn. Movement, key
+presses, typing, clicks, scrolling and dragging pass through a local policy
+before the existing executor. Confirmations default on for every effectful
+command because there is no native risk classifier. Unsafe shell text and
+unsupported commands are denied even with confirmations off. The native
+grammar excludes held keys, file opening and task operations from model
+output. The user can stop or redirect work. Late model responses, approvals
+and receipts cannot authorize another task.
+
+After input, a higher sequence and a capture timestamp strictly later than
+the receipt are required on the same display. An idle callback does not
+qualify. A completion claim triggers a separate check against the image.
+Only an affirmative result finishes an acting task. This is model-based
+verification, not proof of a remote side effect. A task can run for up to
+32 planning turns or three minutes. Stop, denial and timeout do not retry
+commands. Recovery reuses the Mac's scoped History receipts.
+
+### OpenAI Realtime
+
+The `native://openai` adapter uses the
+[unified WebRTC interface](https://developers.openai.com/api/docs/guides/voice-webrtc?voice-api=realtime)
+at the fixed OpenAI calls endpoint. The user's own API key authenticates the
+multipart SDP and session request. Keys are never included in the SDP or
+forwarded to a Freefall peer. Redirects are refused. The app waits for the
+`session.created` event. The `oai-events` channel carries isolated
+`response.create` requests with text, a JPEG data URL, and a turn identifier.
+Only the matching completed response can produce a plan. JPEG recompression
+preserves coordinates. A turn larger than the local 256 KiB event budget
+fails instead of silently resizing the workspace.
+
+The app retains microphone ownership. The peer negotiates receive-only audio.
+Freefall submits explicitly captured mono 24 kHz PCM via audio buffer events.
+Push-to-talk commits on release. Live uses server voice activity detection
+with automatic responses disabled. Completed transcriptions become typed
+goals. An active task cannot be silently replaced by a voice transcript.
+Spoken replies use the user's existing Mac speech settings. Screen input is
+sent as selected images for planning and verification, not continuous H.264
+to OpenAI. See the [Realtime conversation guide](https://developers.openai.com/api/docs/guides/realtime-conversations).
+
+The offline integration test uses two loopback peers, synthetic media, mocked
+provider events and a test-only offer handler. It does not prove OpenAI
+account availability, cloud inference quality or live desktop performance.

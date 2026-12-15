@@ -17,6 +17,25 @@ enum Connect {
             guard let u = URL(string: s) else { fail("bad --brain URL") }
             cfg.brainURL = u
         }
+        if let spec = args.options["native-provider"] {
+            let pair = spec.split(separator: ":", maxSplits: 1)
+            guard args.options["brain"] == nil, args.options["native-realtime"] == nil,
+                  args.options["native-model"] == nil, pair.count == 2,
+                  let selection = BrainLaunch.providers.first(where: { $0.vendor == String(pair[0]) }),
+                  let account = selection.keyAccount else { fail("Select one API provider with vendor:model") }
+            cfg.nativeVendor = selection.vendor
+            cfg.localModel = String(pair[1])
+            cfg.nativeKey = { ProcessInfo.processInfo.environment[account] }
+            cfg.brainURL = URL(string: "native://planner")!
+        }
+        if let model = args.options["native-realtime"] {
+            guard args.options["brain"] == nil, args.options["native-model"] == nil else {
+                fail("Select one native provider or a brain URL")
+            }
+            cfg.localModel = model
+            cfg.nativeKey = { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
+            cfg.brainURL = URL(string: "native://openai")!
+        }
         if let model = args.options["native-model"] {
             guard args.options["brain"] == nil else { fail("Use either --brain or --native-model") }
             cfg.localModel = model

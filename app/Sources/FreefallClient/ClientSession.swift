@@ -4,6 +4,8 @@ import FreefallCore
 
 public struct SessionConfig {
     public var localModel: String?
+    public var nativeVendor: String?
+    public var nativeKey: () -> String? = { nil }
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
@@ -130,7 +132,8 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
-        connection = BrainConnection(url: config.brainURL, model: config.localModel, mode: config.mode)
+        connection = BrainConnection(url: config.brainURL, model: config.localModel, mode: config.mode,
+                                     confirmations: config.confirmations, vendor: config.nativeVendor, key: config.nativeKey)
         history = FrameHistory(staleMs: config.staleMs)
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -603,7 +606,7 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if (live == nil || connection.url.scheme == "native"), !stopped { speaker?.speak(text) }
         events.say(text)
     }
 
@@ -679,7 +682,12 @@ public final class ClientSession {
     // MARK: - Commands
 
     func staleTarget(_ cmd: WireCommand, _ command: Command) -> Bool {
-        guard let point = command.point, let seq = cmd.frame_seq else { return false }
+        guard let seq = cmd.frame_seq else { return false }
+        if connection.url.scheme == "native", command.point == nil, !command.isGuideSafe {
+            guard ledger.contains(seq), let mapping = frames[seq], mapping == latest else { return true }
+            return history.entries.contains { $0.seq > seq && $0.changedRect?.isEmpty != true }
+        }
+        guard let point = command.point else { return false }
         guard ledger.contains(seq), let mapping = frames[seq], mapping == latest else { return true }
         let now = clock.now()
         if history.isStale(seq: seq, now: now, point: point) { return true }
@@ -856,7 +864,7 @@ public final class ClientSession {
             return executor.releaseAll()
         }
         guard let scope else { return }
-        if !ids.isEmpty || scope == .escape || !released.isEmpty {
+        if !ids.isEmpty || scope == .escape || !released.isEmpty || connection.url.scheme == "native" {
             send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }

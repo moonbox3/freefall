@@ -89,8 +89,8 @@ struct SettingsView: View {
         Section(header: FormHeader("Safety")) {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text(state.brainURL.hasPrefix("native://") ? "Ask before each desktop action" : "Ask before sending, deleting, paying or entering a password")
+                    Text(state.brainURL.hasPrefix("native://") ? "When off, allowed actions run without a prompt." : "Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Stepper(value: $state.countdown, in: 1...10) {
@@ -118,7 +118,8 @@ struct SettingsView: View {
             LabeledContent("Brain") {
                 HStack(spacing: 8) {
                     statusDot
-                    TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
+                    TextField("Brain URL", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
+                        .onSubmit { state.brainSettingsChanged() }
                     if case .unreachable = state.status { Button("Retry") { state.connect() } }
                 }
             }
@@ -128,7 +129,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Freefall starts one with your model and keys.")
+                    Text("For the built-in planner, enter native://planner. For OpenAI Realtime, enter native://openai. Press Return to connect.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -192,7 +193,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys are saved in your login Keychain. The built-in planner uses them to authenticate directly with your provider. A local brain started by Freefall receives its keys at launch. External brains use their own keys.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

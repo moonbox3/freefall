@@ -208,6 +208,11 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
+        if let url = BrainLaunch.sessionURL(brainURL), url.scheme == "native" {
+            if url.host == "openai" { return ["OpenAI"] }
+            return Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
+                                         openAIKey: voiceOn && voiceEngine == .openai)
+        }
         if let url = BrainLaunch.sessionURL(brainURL), url.scheme == "rtc+https", let host = url.host {
             return ["WebRTC peer at " + host]
         }
@@ -331,6 +336,11 @@ final class AppState: ObservableObject {
             return
         }
         status = .connecting
+        if url.scheme == "native" {
+            brainNote = url.host == "openai" ? "Using OpenAI Realtime over WebRTC." : "Using the built-in task planner."
+            openSession(at: url)
+            return
+        }
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
             openSession(at: url)
@@ -381,7 +391,21 @@ final class AppState: ObservableObject {
         connectedScope = nil
         var cfg = SessionConfig()
         cfg.brainURL = url
-        if provider == "Local" { cfg.localModel = model.isEmpty ? BrainLaunch.provider(named: provider).defaultModel : model }
+        if provider == "Local", url.absoluteString == "native://ollama" {
+            cfg.localModel = model.isEmpty ? BrainLaunch.provider(named: provider).defaultModel : model
+        }
+        if provider == "OpenAI", url.absoluteString == "native://openai" {
+            cfg.localModel = model.hasPrefix("gpt-realtime") ? model : "gpt-realtime-2.1"
+            cfg.nativeKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        }
+        if url.absoluteString == "native://planner" {
+            let selection = BrainLaunch.provider(named: provider)
+            cfg.nativeVendor = selection.vendor
+            cfg.localModel = model.isEmpty ? selection.defaultModel : model
+            if let account = selection.keyAccount {
+                cfg.nativeKey = { KeychainStore.read(account: account) }
+            }
+        }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
@@ -583,7 +607,13 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        if session == nil || status != .connected { connect() }
+        if session == nil || status != .connected {
+            if status != .connecting { connect() }
+            if brainURL == "native://openai" {
+                overlay.model.showError("Wait for Realtime, then hold to talk")
+                return
+            }
+        }
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in

@@ -24,6 +24,8 @@ final class RTCTransport: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDel
     private var exchange: URLSessionDataTask?
     private var signaling: URLSession?
     private var offered = false
+    private var realtime = false
+    var signal: ((URLRequest) -> Void)?
     var diagnostics: String {
         guard let pc = peer else { return "closed" }
         return "ice=\(pc.iceConnectionState.rawValue), remote=\(pc.remoteDescription != nil), channel=\(channel?.readyState.rawValue ?? -1), candidates=\(pc.localDescription?.sdp.components(separatedBy: "a=candidate:").count ?? 0)"
@@ -44,6 +46,11 @@ final class RTCTransport: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDel
         request.httpMethod = "POST"
         request.httpBody = Data(sdp.utf8)
         request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
+        exchangeSDP(request)
+    }
+
+    func exchangeSDP(_ request: URLRequest) {
+        if let signal { signal(request); return }
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
         signaling = session
         exchange = session.dataTask(with: request) { [weak self] data, response, _ in
@@ -65,7 +72,8 @@ final class RTCTransport: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDel
         completionHandler(nil)
     }
 
-    func start(answering remote: String? = nil) {
+    func start(answering remote: String? = nil, realtime: Bool = false) {
+        self.realtime = realtime
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
         guard let pc = factory.peerConnection(with: configuration, constraints: constraints, delegate: self) else {
@@ -86,14 +94,21 @@ final class RTCTransport: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDel
             }
             return
         }
-        let video = factory.videoSource(forScreenCast: true)
-        source = video
-        capturer = RTCVideoCapturer(delegate: video)
-        let track = factory.videoTrack(with: video, trackId: "screen")
         let options = RTCRtpTransceiverInit()
-        options.direction = .sendOnly
-        guard pc.addTransceiver(with: track, init: options) != nil,
-              let data = pc.dataChannel(forLabel: "freefall.v1", configuration: RTCDataChannelConfiguration()) else {
+        if realtime {
+            // The app owns microphone consent, capture and PCM framing.
+            // Never let WebRTC start a second microphone.
+            options.direction = .recvOnly
+            guard pc.addTransceiver(of: .audio, init: options) != nil else { fail("Cannot negotiate audio"); return }
+        } else {
+            let video = factory.videoSource(forScreenCast: true)
+            source = video
+            capturer = RTCVideoCapturer(delegate: video)
+            let track = factory.videoTrack(with: video, trackId: "screen")
+            options.direction = .sendOnly
+            guard pc.addTransceiver(with: track, init: options) != nil else { fail("Cannot negotiate video"); return }
+        }
+        guard let data = pc.dataChannel(forLabel: realtime ? "oai-events" : "freefall.v1", configuration: RTCDataChannelConfiguration()) else {
             fail("Cannot create screen or control stream")
             return
         }
@@ -122,7 +137,7 @@ final class RTCTransport: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDel
     }
 
     func accept(_ answer: String) {
-        guard answer.contains("H264/90000") else { fail("Peer did not negotiate H.264"); return }
+        guard realtime || answer.contains("H264/90000") else { fail("Peer did not negotiate H.264"); return }
         peer?.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer)) { [weak self] error in
             if error != nil { DispatchQueue.main.async { self?.fail("Invalid WebRTC answer") } }
         }
@@ -194,7 +209,7 @@ final class RTCTransport: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDel
     }
     func peerConnection(_ pc: RTCPeerConnection, didOpen data: RTCDataChannel) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.peer != nil, self.channel == nil, data.label == "freefall.v1" else { return }
+            guard let self, self.peer != nil, self.channel == nil, data.label == (self.realtime ? "oai-events" : "freefall.v1") else { return }
             self.channel = data
             data.delegate = self
             self.dataChannelDidChangeState(data)

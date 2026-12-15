@@ -11,3 +11,10 @@ func brainURLRejectsInvalidWebSockets(_ value: String) {
 func brainURLAcceptsLocalAndSecureRemoteWebSockets(_ value: String) {
     #expect(BrainLaunch.sessionURL(" \(value) \n")?.absoluteString == value)
 }
+
+@Test(arguments: ["native://planner", "native://openai", "native://ollama"])
+func nativeEndpointsNeverStartPython(_ endpoint: String) {
+    #expect(BrainLaunch.sessionURL(endpoint)?.absoluteString == endpoint)
+    #expect(BrainLaunch.localEndpoint(endpoint) == nil)
+    #expect(BrainLaunch.sessionURL(endpoint + "/unexpected") == nil)
+}

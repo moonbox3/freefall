@@ -123,7 +123,9 @@ case "overlay-demo":
     OverlayDemo.run(args)
 case "-h", "--help", "help":
     print(usage)
-    print("  connect --native-model NAME --mode dry-run|guide --text REQUEST (local Ollama)")
+    print("  connect --native-model NAME --text REQUEST (local Ollama, defaults to dry-run)")
+    print("  connect --native-provider vendor:model --text REQUEST (defaults to dry-run)")
+    print("  connect --native-realtime gpt-realtime-2.1 --text REQUEST (OpenAI, defaults to dry-run)")
     print("  connect --brain rtc+https://HOST/PATH (requires make native and a Freefall peer)")
 default:
     print(usage)

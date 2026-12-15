@@ -47,23 +47,48 @@ downloads a checksum-pinned WebRTC framework on the first run. The build
 does not install Python, run a model or start capture. Run `make native-test`
 for the Rust, Swift and synthetic local WebRTC checks.
 
-For a Python-free preview, start a local Ollama server with a vision model
-you already have. In the app, select **Local**, enter its model name, choose
-**Guide** or **Dry-run**, and set the Brain URL to `native://ollama`. Enter a
-typed request. From the CLI, substitute your installed model name below.
+In **Settings → General → Brain**, choose a provider, set the model,
+enter one of these addresses and press Return. Start in Dry-run.
+
+| Brain URL | Provider | Input |
+|---|---|---|
+| `native://planner` | Local (Ollama), OpenAI Responses, Anthropic, Gemini or OpenRouter | Typed request and screen images |
+| `native://openai` | OpenAI Realtime over WebRTC | Typed requests, push-to-talk or Live microphone, and screen images |
+| `native://ollama` | Local at 127.0.0.1 port 11434 | Typed request and screen images |
+
+The native planner runs in the Mac app without a Python process. It uses
+the selected provider's Keychain key with a fixed API endpoint. For Realtime
+select OpenAI and use a `gpt-realtime` model. A non-Realtime model name in
+that field selects `gpt-realtime-2.1` for this endpoint. Realtime uses
+OpenAI API billing and does not use your ChatGPT plan. A connected Live
+microphone sends audio to OpenAI until you stop it. Use a downloaded
+Ollama vision model for on-device planning.
+
+The native CLI defaults to Dry-run. For remote providers set the corresponding
+API key in the environment. Use a test document with no sensitive content.
 
 ```sh
 app/build/freefall-client connect --native-model qwen2.5vl:7b --mode dry-run \
   --capture app --target-app TextEdit --text "Show where I could change the font" --once 30
+
+app/build/freefall-client connect --native-realtime gpt-realtime-2.1 --mode guide \
+  --capture app --target-app TextEdit --overlay --text "Point to the font menu" --once 45
 ```
 
-The local preview sends one selected image and the request to Ollama on
-127.0.0.1 port 11434. It validates the response before showing a plan and
-does not inject input. It omits speech, task continuation and autonomous
-execution. Use a downloaded local model for on-device inference. Keep
-`make app` and the normal WebSocket brain for the full provider set,
-Live voice, Background and Drive. The native build also works with that
-brain when it is installed.
+For HTTP APIs use `--native-provider vendor:model` with vendor `openai`,
+`anthropic`, `gemini` or `openrouter`. For Background and Drive, each
+desktop action requires confirmation by default. Headless runs without an
+overlay decline confirmations unless you explicitly set a policy. Drive
+also requires takeover monitoring and drive consent. Disabling prompts
+leaves hard denies in place. Native mode supports a subset of the Python
+command grammar. It asks for one action at a time and checks a newer screen
+image before deciding what to do next. A separate verification turn checks
+the final result. Use `/steer` and `/resume` in the app as described below.
+
+The standard WebSocket workflow remains available for ChatGPT-plan access,
+MCP, Gemini Live and other Python-specific integrations. Changing the Brain
+URL back to `ws://127.0.0.1:8765/v1/session` restores it. The custom H.264
+peer and the OpenAI Realtime API use different signaling and media formats.
 
 For a compatible WebRTC peer, see the [media protocol](protocol/README.md#native-media).
 The project does not include a hosted WebRTC inference service.
