@@ -134,6 +134,7 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
 
     async def run():
         session = Mock()
+        session.live_rgb.side_effect = lambda f: Image.open(BytesIO(f.jpeg)).convert("RGB")
         session.ring.wait_for = AsyncMock(side_effect=frames)
         session.ring.newest.side_effect = frames
         backend = OpenAIRealtimeBackend(api_key="k")
@@ -361,7 +362,7 @@ def test_live_check_requires_post_action_frame(latest_t):
         ring.push(Frame(jpeg(), 1280, 831, t=9.0))
         newest = ring.push(Frame(jpeg(), 1280, 831, t=latest_t))
         decider = Mock(decide=AsyncMock(return_value=[Mock(probability=1.0)]))
-        agent = LiveAgent(Mock(ring=ring), FakeLiveBackend(), None, decider)
+        agent = LiveAgent(Mock(ring=ring, capture_barrier=None), FakeLiveBackend(), None, decider)
         agent.last_act_t = 10.0
         result = await agent.tool_check()
         if latest_t < 10.15:
@@ -370,5 +371,35 @@ def test_live_check_requires_post_action_frame(latest_t):
         else:
             assert result["answer"] == "yes"
             assert decider.decide.await_args.kwargs["images"] == [newest]
+
+    asyncio.run(run())
+
+
+def test_live_reuses_validated_jpeg_without_caching_in_history(monkeypatch):
+    from freefall.server.session import HEADER
+    s = Session(Config())
+    s.live = Mock()
+    s.media(HEADER.pack(1, 0.1, 1) + jpeg())
+    frame = s.ring.newest()
+    monkeypatch.setattr(Image, "open", Mock(side_effect=AssertionError("second decode")))
+    assert s.live_rgb(frame).size == (1280, 831)
+    assert set(frame.meta) == {"client_ts", "display"}
+    s.tasks.close()
+
+
+def test_capture_ticks_accept_fast_response_even_if_ack_arrived_later():
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        session = Session(Config())
+        try:
+            session.capture_barrier = (500, 1, 7)
+            session.ring.push(Frame(jpeg(), 1280, 831, t=9.99, meta={"display": 7, "sample_ticks": 501}), seq=2)
+            decider = Mock(decide=AsyncMock(return_value=[Mock(probability=1.0)]))
+            agent = LiveAgent(session, FakeLiveBackend(), None, decider)
+            agent.last_act_t = 10.0
+            assert (await agent.tool_check())["answer"] == "yes"
+        finally:
+            await session.close()
 
     asyncio.run(run())

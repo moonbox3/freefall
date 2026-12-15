@@ -66,6 +66,7 @@ class Session:
         self.awaiting_receipt = None
         self.closing = False
         self.pending_frame = None
+        self._live_image = None
         self.pending = {}
         self.audio = bytearray()
         self.job = None
@@ -254,11 +255,22 @@ class Session:
         prev = self.ring.newest()
         frame = Frame(payload, w, h, self.clock.now(), seq=seq, changed=not prev or prev.jpeg != payload,
                       meta={"client_ts": ts, "display": self.display})
+        if self.live is not None:
+            # im.load() already decoded and validated the JPEG. Retain only
+            # the newest image, outside the serializable frame and its history.
+            self._live_image = (frame, image)
         # The binary JPEG precedes its mapping. Modern clients publish the pair atomically.
         if "capture.ticks" in self.capabilities:
             self.pending_frame = frame
         else:
             self.ring.push(frame, seq=seq)
+
+    def live_rgb(self, frame):
+        if self._live_image is not None and self._live_image[0] is frame:
+            return self._live_image[1].convert("RGB")
+        # Capture may predate Live, or a newer JPEG may still await metadata.
+        with Image.open(BytesIO(frame.jpeg), formats=["JPEG"]) as im:
+            return im.convert("RGB")
 
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
@@ -650,6 +662,7 @@ class Session:
 
     async def live_stop(self, notify=True):
         agent, self.live = self.live, None
+        self._live_image = None
         if agent is not None:
             await agent.close()
             if notify:

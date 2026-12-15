@@ -24,3 +24,17 @@ def test_frame_wait_uses_the_remaining_deadline_instead_of_a_full_poll(monkeypat
 
     assert asyncio.run(ring.wait_for(lambda frame: True, timeout=0.25, poll=1.0)) is None
     assert calls == [0.25]
+
+
+def test_push_from_capture_thread_wakes_all_and_cleans_cancelled_waiters():
+    async def run():
+        ring = ring_module.FrameRing()
+        waiters = [asyncio.create_task(ring.wait_first(1)) for _ in range(3)]
+        await asyncio.sleep(0)
+        waiters.pop().cancel()
+        frame = Frame(b"", 1, 1, 1)
+        await asyncio.to_thread(ring.push, frame)
+        assert await asyncio.gather(*waiters) == [frame, frame]
+        assert await ring.wait_change_after(2, 0.01) is None
+        assert not ring._waiters
+    asyncio.run(run())

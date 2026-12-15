@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import sys
 import time
@@ -109,7 +110,6 @@ class LiveMetrics:
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     """Cheap energy check on PCM16LE (RMS over full scale)."""
     import array
-    import math
 
     a = array.array("h")
     a.frombytes(pcm[: len(pcm) // 2 * 2][:4800])  # first 100 ms is plenty
@@ -118,19 +118,22 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
-def diff_box(prev: Image.Image | None, cur: Image.Image, threshold: int = 24) -> tuple[float, tuple[int, int, int, int] | None]:
-    """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
+def thumbnail(image: Image.Image) -> Image.Image:
+    # Bound the long edge for portrait captures as well as landscape.
+    scale = 160 / max(image.size)
+    return image.convert("L").resize(tuple(max(1, round(n * scale)) for n in image.size))
+
+
+def diff_box(prev: Image.Image | None, cur: Image.Image, size: tuple[int, int], threshold: int = 24):
+    """Compare small grayscale baselines and return a full-frame pixel rectangle."""
     if prev is None or prev.size != cur.size:
-        return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
-    d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
+        return 1.0, (0, 0, *size)
+    w, h = cur.size
+    d = ImageChops.difference(prev, cur).point(lambda v: 255 if v > threshold else 0)
     box = d.getbbox()
     if box is None:
         return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
+    sx, sy = size[0] / w, size[1] / h
     full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
@@ -227,6 +230,7 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
+        previous_geometry = None
         while True:
             f = await ring.wait_for(lambda f: f.seq > last_seq, timeout=5)
             if f is None:
@@ -241,11 +245,14 @@ class LiveAgent:
             f = ring.newest()
             last_seq = f.seq
             try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
+                img = self.s.live_rgb(f)
             except Exception:
                 continue
-            frac, box = diff_box(prev, img)
+            geometry = (f.meta.get("display"), f.meta.get("region"), f.width, f.height)
+            if geometry != previous_geometry:
+                prev = None
+            current = thumbnail(img)
+            frac, box = diff_box(prev, current, img.size)
             if box is None:
                 self.metrics.frames_skipped += 1
                 continue
@@ -256,7 +263,8 @@ class LiveAgent:
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
-                prev = img
+                prev = current
+                previous_geometry = geometry
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
@@ -409,17 +417,21 @@ class LiveAgent:
     async def tool_check(self, question: str = "") -> dict:
         # The ring may still contain only pre-action frames after a timeout.
         # Prefer its newest frame, but recheck against any intervening action.
-        if self.last_act_t is not None:
-            cutoff = self.last_act_t + 0.15
+        action = self.last_act_t
+        if action is not None:
+            # A matching Mac capture receipt proves ordering even for a fast
+            # response. Legacy clients have only server arrival timestamps.
+            cutoff = action + 0.15 if self.s.capture_barrier is None else -math.inf
             await self.s.ring.wait_for(lambda f: f.t > cutoff and self.s.observation_valid(f), timeout=1.2)
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
-        if self.last_act_t is not None and frame.t <= self.last_act_t + 0.15:
+        if action is not None and frame.t <= cutoff:
             return {"ok": False, "error": "waiting for a fresh post-action frame"}
-        if self.last_act_t is not None and not self.s.observation_valid(frame):
+        if action is not None and not self.s.observation_valid(frame):
             return {"ok": False, "error": "waiting for a fresh capture after input"}
-        action = self.last_act_t
+        if action != self.last_act_t or self.act_lock.locked():
+            return {"ok": False, "error": "input changed while waiting for a frame"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
         answers = await asyncio.wait_for(self.decider.decide([q], images=[frame]), 8)
         if action != self.last_act_t or self.act_lock.locked():
