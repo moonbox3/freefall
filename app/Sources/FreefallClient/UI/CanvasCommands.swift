@@ -220,7 +220,7 @@ extension ClientSession {
             return true
         }
         guard verb == "/ink" else {
-            if !model.configureCursor(text) { model.say("Try /cursor ring, drop, quick or calm") }
+            if !model.configureCursor(text) { model.say("Try /cursor arrow, ring, drop, quick or calm") }
             return true
         }
         guard let m = latest else { model.say("Waiting for a screen image"); return true }

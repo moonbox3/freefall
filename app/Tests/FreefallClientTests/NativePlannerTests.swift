@@ -284,3 +284,67 @@ func directReceiptNeverReplaysAction(_ proven: Bool) throws {
                                    ref: .init(table: "direct-test", n: 1), description: "Search")))
     #expect(provider.frames.isEmpty && !events.contains { $0.type == EventType.commands })
 }
+
+private final class OpenAIDryRunFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.absoluteString == "https://api.openai.com/v1/responses",
+              request.httpMethod == "POST" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let ok = request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture"
+        let response = HTTPURLResponse(url: url, statusCode: ok ? 200 : 404, httpVersion: nil,
+                                       headerFields: ["Content-Type": "text/event-stream"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let body = #"data: {"type":"response.completed","response":{"status":"completed","output":[{"content":[{"type":"output_text","text":"click 10 15\ndone \"Search\""}]}]}}"#
+        client?.urlProtocol(self, didLoad: Data(((ok ? body : "sensitive server text") + "\n\n").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor @Test(arguments: [true, false])
+func openAIDryRunReportsStatusAndNeverPosts(_ ok: Bool) async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [OpenAIDryRunFixture.self]
+    let provider = HTTPProvider(model: "test", vendor: .openai, key: { ok ? "fixture" : "rejected" }, configuration: config)
+    let planner = NativePlanner(provider: provider, mode: .dryRun)
+    defer { planner.close() }
+    var events = [Envelope]()
+    planner.event = { events.append($0) }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "Find the most obvious button"]))
+    for _ in 0..<100 {
+        if events.contains(where: { $0.type == EventType.commands || $0.data["state"]?.string == "stopped" }) { break }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    if ok {
+        let event = try #require(events.first { $0.type == EventType.commands })
+        let cmd = try #require(try event.payload(CommandsEvent.self).cmds.first)
+        #expect(cmd.mode == "dry-run" && cmd.line == "click 10 15")
+        planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
+            ["cmd_id": .string(cmd.cmd_id), "ok": true]
+        ]]))
+        #expect(events.contains { $0.data["state"]?.string == "done" })
+    } else {
+        #expect(!events.contains { $0.type == EventType.commands })
+        let stopped = try #require(events.first { $0.data["state"]?.string == "stopped" })
+        let message = try #require(try stopped.payload(TaskUpdated.self).notes?.last)
+        #expect(message.contains("OpenAI HTTP 404") && !message.contains("sensitive"))
+    }
+}
+
+@Test func keylessExerciseStaysOffline() throws {
+    let model = ScriptedNative()
+    let planner = NativePlanner(provider: model, mode: .dryRun)
+    defer { planner.close() }
+    var events = [Envelope]()
+    planner.event = { events.append($0) }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "scroll down"]))
+    let event = try #require(events.first { $0.type == EventType.commands })
+    let cmd = try #require(try event.payload(CommandsEvent.self).cmds.first)
+    #expect(model.frames.isEmpty && cmd.mode == "dry-run" && cmd.line.hasPrefix("scroll "))
+}

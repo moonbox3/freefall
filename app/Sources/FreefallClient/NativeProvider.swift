@@ -33,6 +33,21 @@ protocol NativeVoice: AnyObject {
 final class HTTPProvider: NSObject, NativeProvider, NativeStreaming, URLSessionDataDelegate, @unchecked Sendable {
     var preview: ((String) -> Void)?
     var referenceJPEG: Data?
+    private(set) var failure: String?
+
+    static func failureMessage(status: Int, vendor: NativeHTTP) -> String {
+        let service = vendor == .openai ? "OpenAI" : vendor.rawValue
+        let hint: String
+        switch status {
+        case 401: hint = "Check the API key in Settings → Models."
+        case 403, 404: hint = "Check model access and the model name in Settings → Models."
+        case 400, 422: hint = "Check that the model supports image input and streaming."
+        case 429: hint = "Check API quota or retry later."
+        default: hint = "Try again or check the provider status."
+        }
+        return "\(service) HTTP \(status). " + hint
+    }
+
     let model: String
     let vendor: NativeHTTP
     private let key: () -> String?
@@ -59,9 +74,13 @@ final class HTTPProvider: NSObject, NativeProvider, NativeStreaming, URLSessionD
 
     func submit(instructions: String, context: String, frame: CapturedFrame, reply: @escaping (String?) -> Void) {
         cancel()
-        guard let req = try? vendor.request(model: model, key: vendor == .ollama ? nil : key(),
+        failure = nil
+        let apiKey = vendor == .ollama ? nil : key()
+        guard let req = try? vendor.request(model: model, key: apiKey,
                                             instructions: instructions, context: context, jpeg: frame.jpeg,
                                             referenceJPEG: referenceJPEG) else {
+            failure = vendor != .ollama && (apiKey ?? "").isEmpty
+                ? "Missing API key. Check Settings → Models." : "Check the model in Settings → Models."
             reply(nil)
             return
         }
@@ -74,7 +93,13 @@ final class HTTPProvider: NSObject, NativeProvider, NativeStreaming, URLSessionD
     // queue. A cancelled task can still deliver data or a final callback.
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard dataTask === request, (response as? HTTPURLResponse)?.statusCode == 200 else {
+        guard dataTask === request else { completionHandler(.cancel); return }
+        if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
+            failure = Self.failureMessage(status: status, vendor: vendor)
+            completionHandler(.cancel)
+            return
+        }
+        guard response is HTTPURLResponse else {
             completionHandler(.cancel)
             return
         }

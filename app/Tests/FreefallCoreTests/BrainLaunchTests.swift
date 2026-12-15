@@ -2,6 +2,13 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct BrainLaunchTests {
+    @Test func nativeOpenAIBypassesImplicitLoopbackOnly() {
+        #expect(BrainLaunch.sessionAddress(saved: nil, provider: "OpenAI", nativeBuild: true) == "native://planner")
+        #expect(BrainLaunch.sessionAddress(saved: Freefall.defaultBrainURL, provider: "OpenAI", nativeBuild: true) == Freefall.defaultBrainURL)
+        #expect(BrainLaunch.sessionAddress(saved: "native://openai", provider: "OpenAI", nativeBuild: true) == "native://openai")
+        #expect(BrainLaunch.sessionAddress(saved: nil, provider: "Demo", nativeBuild: true) == Freefall.defaultBrainURL)
+        #expect(BrainLaunch.sessionAddress(saved: nil, provider: "OpenAI", nativeBuild: false) == Freefall.defaultBrainURL)
+    }
     static let fake = "sk-or-v1-" + String(repeating: "x", count: 16)  // synthetic, built at runtime
     @Test func providerSpecUsesModelOrDefault() {
         #expect(BrainLaunch.spec(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite") == "openrouter:google/gemini-3.1-flash-lite")

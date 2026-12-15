@@ -142,16 +142,16 @@ final class FakeSink: PCMSink {
         let target = CGPoint(x: 640, y: 300)
         b.point(to: target, hold: 3)
         let t0 = BuddyModel.now
-        b.advance(pointer: .zero, now: t0 + 1.3)  // the flight is over
+        b.advance(now: t0 + 1.3)  // the flight is over
         #expect(abs(b.pose.tip.x - 640) < 0.5 && abs(b.pose.tip.y - 300) < 0.5)
-        b.advance(pointer: .zero, now: t0 + 2.5)  // held: does not follow the pointer to 0,0
+        b.advance(now: t0 + 2.5)  // held: does not follow the pointer to 0,0
         #expect(abs(b.pose.tip.x - 640) < 0.5)
         b.draw(.init(shape: "label", rect: CGRect(origin: target, size: .zero), color: .blue, until: t0 + 6, text: "Search"))
         b.draw(.init(shape: "circle", rect: CGRect(x: 0, y: 0, width: 10, height: 10), color: .blue, until: t0 + 6,
                      clip: [CGRect(x: 0, y: 0, width: 5, height: 5)]))
         #expect(b.ink.count == 2 && b.ink[0].text == "Search")
         #expect(b.ink[0].opacity(at: t0 + 1) == 1 && b.ink[0].opacity(at: t0 + 5.6) < 1 && b.ink[0].opacity(at: t0 + 6) == 0)
-        b.advance(pointer: .zero, now: t0 + 6.1)
+        b.advance(now: t0 + 6.1)
         #expect(b.ink.isEmpty)  // faded out and gone
         b.draw(.init(shape: "circle", rect: .zero, color: .blue, until: t0 + 60))
         b.clearInk()

@@ -47,6 +47,16 @@ downloads checksum-pinned WebRTC and transcribe.cpp frameworks on the first run.
 does not install Python, run a model or start capture. Run `make native-test`
 for the Rust, Swift and synthetic local WebRTC checks.
 
+The native build defaults to `native://planner` for OpenAI unless you saved
+a Brain URL. It uses the Responses API directly and needs no local server.
+The default OpenAI model is `gpt-5.4-mini`. Saved model names take precedence.
+
+Freefall’s orange virtual cursor appears for tasks and points, moves between
+agent targets, and hides at rest. It never follows the system pointer.
+Use Background to act without moving your mouse. Drive can still send real
+mouse input. Use `/cursor ring`, `/cursor drop` or `/cursor arrow` to change
+its appearance for the session.
+
 In **Settings → General → Brain**, choose a provider, set the model,
 enter one of these addresses and press Return. Start in Dry-run.
 

@@ -5,6 +5,11 @@ import FreefallCore
 /// One session over the in-process planner, WebRTC or the v1 WebSocket.
 /// Envelope and media callbacks arrive on the main queue.
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
+#if FREEFALL_RUST
+    public static let nativeBuild = true
+#else
+    public static let nativeBuild = false
+#endif
     public let url: URL
     public var onEvent: ((Envelope) -> Void)?
     public var onMedia: ((MediaFrame) -> Void)?
@@ -191,7 +196,13 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
             guard let self else { return }
             switch result {
             case .failure(let e):
-                self.closed(e.localizedDescription)
+                if (e as? URLError)?.code == .badServerResponse {
+                    let status = (self.task?.response as? HTTPURLResponse).map { " (HTTP \($0.statusCode))" } ?? ""
+                    let hint = self.url.absoluteString == Freefall.defaultBrainURL
+                        ? "Check port 8765 or use native://planner in Settings → General."
+                        : "Check the Brain URL in Settings → General."
+                    self.closed("WebSocket connection refused\(status). " + hint)
+                } else { self.closed(e.localizedDescription) }
             case .success(let msg):
                 if case .string(let s) = msg, let env = try? Envelope.decode(s) {
                     DispatchQueue.main.async { self.onEvent?(env) }

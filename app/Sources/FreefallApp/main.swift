@@ -63,7 +63,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
 
         state.overlay.model.visible = state.showBuddy
-        state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         labelObserver = state.$label.sink { [weak self] s in
             self?.statusItem?.button?.image = StatusIcon.image(running: s != .idle)

@@ -107,9 +107,9 @@ public final class BuddyModel: ObservableObject {
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
     @Published var board = CanvasBoard()
-    @Published var cursorStyle: CursorStyle = .drop
+    @Published var cursorStyle: CursorStyle = .arrow
     var pace: Flight.Pace = .quick
-    enum CursorStyle: String { case ring, drop }
+    enum CursorStyle: String { case arrow, ring, drop }
 
     @Published private(set) var proposalMark: Ink?
     private var proposal: (id: String, seq: UInt32, mapping: Mapping, expires: Double)?
@@ -186,7 +186,6 @@ public final class BuddyModel: ObservableObject {
         didSet {}
     }
 
-    public var followPointer = true
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -195,7 +194,6 @@ public final class BuddyModel: ObservableObject {
     var flight: Flight?
     private var landing: (due: Double, action: () -> Void)?
     private var flightCompletion: (() -> Void)?
-    var velocity = CGPoint.zero
     var lastAdvance: Double = 0
     var lastStateChange: Double = 0
     var errorStart: Double?
@@ -203,8 +201,25 @@ public final class BuddyModel: ObservableObject {
     var rawLevel: Double = 0
 
     public init() {
-        let p = Displays.pointer
-        pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        pose.tip = CGPoint(x: bounds.midX, y: bounds.minY + 80)
+    }
+
+    // The agent owns this position. Human pointer movement is used only
+    // for hit testing the overlay controls, never to steer the agent.
+    var showsCursor: Bool {
+        guard visible else { return false }
+        if flight != nil || holdUntil != nil || bubble != nil || confirm != nil { return true }
+        switch state {
+        case .idle: return false
+        case .listening: return micLevel > 0.01 || pose.time - lastStateChange < 1.2
+        default: return true
+        }
+    }
+
+    func restorePositionIfNeeded(on displays: [CGRect]) {
+        guard let primary = displays.first, !displays.contains(where: { $0.contains(pose.tip) }) else { return }
+        pose.tip = CGPoint(x: primary.midX, y: primary.minY + 80)
     }
 
     public static var now: Double { CACurrentMediaTime() }
@@ -276,8 +291,7 @@ public final class BuddyModel: ObservableObject {
         holdUntil = nil
     }
 
-    /// While set and in the future, the companion stays where it landed
-    /// instead of following the pointer (a Guide point).
+    /// Keep the target visible during a Guide point or after an action.
     public private(set) var holdUntil: Double?
 
     /// Guide: fly to a target and stay there for `hold` seconds. The user's
@@ -293,7 +307,6 @@ public final class BuddyModel: ObservableObject {
         flight = nil
         landing = nil
         holdUntil = nil
-        velocity = .zero
         ripple = nil
         pose.tilt = 0
         pose.scale = 1
@@ -308,6 +321,7 @@ public final class BuddyModel: ObservableObject {
         cancelFlight()
         let plan = Flight.approach(from: pose.tip, to: target, at: t, pace: pace, reduced: Theme.Motion.reduce)
         if let plan { flight = plan } else { pose.tip = target }
+        holdUntil = t + (plan?.duration ?? 0) + 1.2
         if let then { landing = (t + (plan?.duration ?? 0), then) }
     }
 
@@ -323,7 +337,7 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Frame step
 
-    public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
+    public func advance(now t: Double = BuddyModel.now) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
         var p = pose
@@ -338,7 +352,7 @@ public final class BuddyModel: ObservableObject {
             p.tip = pz.point
             p.tilt = pz.tilt
             p.scale = pz.scale
-            p.trail = f.trail(at: t).enumerated().map { TrailDot(id: $0.offset, point: $0.element.0, size: $0.element.1, alpha: $0.element.2) }
+            p.trail = cursorStyle == .drop ? f.trail(at: t).enumerated().map { TrailDot(id: $0.offset, point: $0.element.0, size: $0.element.1, alpha: $0.element.2) } : []
             if f.finished(at: t) {
                 flight = nil
                 p.trail = []
@@ -346,15 +360,6 @@ public final class BuddyModel: ObservableObject {
                 p.scale = 1
                 clickRipple(at: f.end)
             }
-        } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
-            // Critically-damped-ish spring toward pointer + rest offset.
-            let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
-            let k = 120.0, damp = 2 * sqrt(k) * 0.72
-            let ax = k * (target.x - p.tip.x) - damp * velocity.x
-            let ay = k * (target.y - p.tip.y) - damp * velocity.y
-            velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
-            p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
-            p.trail = []
         }
         // idle breathing 2 s after the last state change
         if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
@@ -373,7 +378,7 @@ public final class BuddyModel: ObservableObject {
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if let proposal, proposal.expires <= t { clearCommandPreview() }
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
-        if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
+        if let h = holdUntil, t >= h { holdUntil = nil }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
         pose = p

@@ -401,6 +401,15 @@ final class NativePlanner {
             verify("Action verified")
             return
         }
+        // The keyless onboarding exercise must stay offline on native builds.
+        if mode == .dryRun, title == "scroll down", !triedDirect,
+           let line = CommandParser.parse("scroll \(frame.width / 2) \(frame.height / 2) 0 -120") {
+            triedDirect = true
+            basis = frame.seq
+            lines = [line]
+            dispatchNext()
+            return
+        }
         if !triedDirect, let resolveDirect {
             triedDirect = true
             let token = UUID()
@@ -462,7 +471,7 @@ final class NativePlanner {
             self.streaming?.preview = nil
             self.turn = nil
             self.timing.ready()
-            guard let text, text.utf8.count <= 65536 else { self.finish("Native provider request failed"); return }
+            guard let text, text.utf8.count <= 65536 else { self.finish((self.provider as? HTTPProvider)?.failure ?? "Native provider request failed"); return }
             if self.mode == .guide, text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("ink ") {
                 let raw = text.split(separator: "\n").map(String.init)
                 let commands = raw.compactMap { CanvasCommand.guidePayload($0, width: size.0, height: size.1, basis: self.basis) }
@@ -616,7 +625,10 @@ final class NativePlanner {
         proposed = nil
         approval = nil
         waiting = nil
-        emit(EventType.taskUpdated, ["task_id": .string(id), "state": .string(failure == nil ? "done" : "stopped"), "title": .string(title)])
+        var update: [String: JSONValue] = ["task_id": .string(id), "state": .string(failure == nil ? "done" : "stopped"),
+                                           "title": .string(title)]
+        if let failure, notify { update["notes"] = [.string(failure)] }
+        emit(EventType.taskUpdated, .object(update))
         emit(EventType.labelUpdated, ["label": "Listening"])
         if let failure, notify { error(failure) }
     }

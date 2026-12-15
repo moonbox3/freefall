@@ -40,6 +40,26 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
+/// The tip is the exact action coordinate. A white edge and dark shadow
+/// keep the orange arrow legible on both light and dark applications.
+struct VirtualCursor: View {
+    var body: some View {
+        Path { p in
+            p.move(to: .zero)
+            p.addLine(to: CGPoint(x: 18, y: 13))
+            p.addLine(to: CGPoint(x: 10, y: 14))
+            p.addLine(to: CGPoint(x: 5, y: 21))
+            p.closeSubpath()
+        }
+        .fill(Theme.Palette.canopy)
+        .stroke(.white, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+        .frame(width: 18, height: 21)
+        .shadow(color: .black.opacity(0.42), radius: 1.5, y: 1)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
 /// Everything drawn on one screen: ink, trail, ripple, buddy, bubble, pill.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
@@ -53,7 +73,7 @@ struct OverlayRootView: View {
         let pose = model.pose
         let tip = local(pose.tip)
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
-        let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
+        let onThisScreen = CGRect(origin: .zero, size: size).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
             if !model.board.state.marks.isEmpty {
@@ -64,7 +84,7 @@ struct OverlayRootView: View {
                 InkLayer(inks: [mark], origin: origin, time: pose.time)
             }
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
-            if !pose.trail.isEmpty && !Theme.Motion.reduce {
+            if model.visible, !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in
                     for d in pose.trail {
                         let p = local(d.point)
@@ -74,7 +94,7 @@ struct OverlayRootView: View {
                 }
                 .allowsHitTesting(false)
             }
-            if let r = model.ripple, !Theme.Motion.reduce {
+            if model.visible, let r = model.ripple, !Theme.Motion.reduce {
                 let k = max(0, (pose.time - r.time) / 0.6)
                 Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
                     .frame(width: 26, height: 26)
@@ -83,8 +103,10 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
-                if model.cursorStyle == .ring {
+            if model.showsCursor && onThisScreen {
+                if model.cursorStyle == .arrow {
+                    VirtualCursor().position(x: tip.x + 9, y: tip.y + 10.5)
+                } else if model.cursorStyle == .ring {
                     Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
                         .background(Circle().stroke(.white, lineWidth: 4))
                         .frame(width: 18, height: 18)
@@ -114,7 +136,8 @@ struct OverlayRootView: View {
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(x: min(max(center.x, 160), max(160, size.width - 160)),
+                              y: center.y + 65 > size.height ? center.y - 56 : center.y + Theme.Buddy.pillGap + 15)
             }
         }
         .coordinateSpace(name: "overlay")
@@ -303,6 +326,9 @@ public final class OverlayController {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
+        model.restorePositionIfNeeded(on: NSScreen.screens.map {
+            CGDisplayBounds(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID())
+        })
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
@@ -317,9 +343,9 @@ public final class OverlayController {
 
     func step() {
         let pointer = Displays.pointer
-        model.advance(pointer: pointer)
+        model.advance()
         // Clicks pass through except over a pill.
-        let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
+        let pill = model.showsCursor ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])

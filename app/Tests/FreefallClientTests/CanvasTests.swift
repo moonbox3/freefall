@@ -89,11 +89,11 @@ import SwiftUI
         var landings: [Int] = []
         model.fly(to: CGPoint(x: 40, y: 90)) { landings.append(1) }
         model.fly(to: CGPoint(x: 160, y: 140)) { landings.append(2) }
-        model.advance(pointer: .zero, now: BuddyModel.now + 1)
+        model.advance(now: BuddyModel.now + 1)
         #expect(landings == [2])
         model.fly(to: CGPoint(x: 200, y: 180)) { landings.append(3) }
         model.cancelFlight()
-        model.advance(pointer: .zero, now: BuddyModel.now + 2)
+        model.advance(now: BuddyModel.now + 2)
         #expect(landings == [2] && model.flight == nil && model.pose.trail.isEmpty)
     }
 
@@ -137,7 +137,32 @@ extension CanvasTests {
         #expect(model.proposalMark == nil)
         try send("begin", "d")
         model.cancelFlight()
-        model.advance(pointer: .zero, now: BuddyModel.now + 4)
+        model.advance(now: BuddyModel.now + 4)
         #expect(model.proposalMark == nil && !landed)
     }
+}
+
+@MainActor @Test func virtualCursorOnlyTravelsBetweenAgentTargets() throws {
+    let model = BuddyModel()
+    #expect(!model.showsCursor && model.cursorStyle == .arrow)
+    let target = CGPoint(x: -190, y: 206)
+    model.point(to: target, hold: 2)
+    let start = BuddyModel.now
+    model.advance(now: start + 0.1)
+    #expect(model.showsCursor && model.pose.trail.isEmpty)
+    model.advance(now: start + 1.5)
+    #expect(model.showsCursor && model.pose.tip == target)
+    model.advance(now: start + 5)
+    #expect(!model.showsCursor && model.pose.tip == target)
+    model.restorePositionIfNeeded(on: [CGRect(x: 0, y: 0, width: 1440, height: 900)])
+    #expect(model.pose.tip == CGPoint(x: 720, y: 80))
+    model.setCursorSpeed(1)
+    model.fly(to: CGPoint(x: 42, y: 80))
+    #expect(model.pose.tip == CGPoint(x: 42, y: 80))
+    model.cancelFlight()
+    #expect(!model.showsCursor)
+    let renderer = ImageRenderer(content: VirtualCursor().padding(8))
+    renderer.scale = 3
+    let image = try #require(renderer.cgImage)
+    #expect(image.width == 102 && image.height == 111)
 }

@@ -827,6 +827,10 @@ public final class ClientSession {
                 finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
                 return
             }
+            // Direct AX actions need no simulated mouse movement or wait.
+            if config.flyBeforeActing, !command.isShow, let center = direct.snapshot.center {
+                overlay?.model.fly(to: CGPoint(x: center.x, y: center.y))
+            }
             let cancellation = Progress(totalUnitCount: 1)
             directWork = cancellation
             work.async { [weak self] in
