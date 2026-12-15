@@ -208,7 +208,10 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        if let url = BrainLaunch.sessionURL(brainURL), url.scheme == "rtc+https", let host = url.host {
+            return ["WebRTC peer at " + host]
+        }
+        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
     }
 
@@ -226,7 +229,7 @@ final class AppState: ObservableObject {
 
     /// Something is going out right now: a task or a confirmation, push to
     /// talk, or Live. Otherwise frames stay with the brain on this Mac.
-    var isSharingNow: Bool { live || listening || label != .idle }
+    var isSharingNow: Bool { session?.connection.usesVideo == true || live || listening || label != .idle }
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
@@ -321,7 +324,7 @@ final class AppState: ObservableObject {
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            let why = "Check the server address in Settings > Brain."
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -378,6 +381,7 @@ final class AppState: ObservableObject {
         connectedScope = nil
         var cfg = SessionConfig()
         cfg.brainURL = url
+        if provider == "Local" { cfg.localModel = model.isEmpty ? BrainLaunch.provider(named: provider).defaultModel : model }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode

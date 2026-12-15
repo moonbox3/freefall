@@ -127,8 +127,9 @@ public enum BrainLaunch {
     /// An absolute WebSocket endpoint from the app's Brain settings.
     public static func sessionURL(_ value: String) -> URL? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "native://ollama" { return URL(string: trimmed) }
         guard let components = URLComponents(string: trimmed),
-              let scheme = components.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
+              let scheme = components.scheme?.lowercased(), ["ws", "wss", "rtc+https"].contains(scheme),
               let host = components.host, !host.isEmpty,
               components.fragment == nil,
               components.port.map({ (1...65535).contains($0) }) ?? true
@@ -138,7 +139,7 @@ public enum BrainLaunch {
 
     /// Host and port when the brain URL points at this Mac (the only case the app starts a brain).
     public static func localEndpoint(_ urlString: String) -> (host: String, port: Int)? {
-        guard let u = URL(string: urlString), let host = u.host?.lowercased(),
+        guard let u = URL(string: urlString), u.scheme?.lowercased() != "rtc+https", let host = u.host?.lowercased(),
               ["127.0.0.1", "localhost", "::1"].contains(host) else { return nil }
         return (host == "localhost" ? "127.0.0.1" : host, u.port ?? 8765)
     }

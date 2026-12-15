@@ -201,6 +201,7 @@
         "display": {"$ref": "#/$defs/DisplayId"},
         "scale": {"type": "number"},
         "sample_ticks": {"type": "integer", "minimum": 0},
+        "video_time_ns": {"type": "integer", "minimum": 0},
         "changed_rect": {"type": "array", "items": {"type": "integer"}, "maxItems": 4},
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
         "windows": {"type": "integer", "minimum": 0}

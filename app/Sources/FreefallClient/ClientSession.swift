@@ -3,6 +3,7 @@ import Foundation
 import FreefallCore
 
 public struct SessionConfig {
+    public var localModel: String?
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
@@ -91,9 +92,8 @@ public final class ClientSession {
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
     public private(set) var supportsContinuations = false
-    private var ready: [String: UInt32] = [:]
+    let ledger = SessionLedger()
     private var streamed = false
-    private var activeProposals = Set<String>()
     public private(set) var busy = false
     public private(set) var stopped = false
     var capturer: ScreenCapturer?
@@ -130,7 +130,7 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
-        connection = BrainConnection(url: config.brainURL)
+        connection = BrainConnection(url: config.brainURL, model: config.localModel, mode: config.mode)
         history = FrameHistory(staleMs: config.staleMs)
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -228,9 +228,17 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        let epoch = UUID()
+        captureEpoch = epoch
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+            DispatchQueue.main.async {
+                guard let self, self.captureEpoch == epoch else { return }
+                self.sendFrame(f)
+            }
         }
+        frames.removeAll()
+        latest = nil
+        c.seq = lastFrameSequence
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
@@ -254,6 +262,8 @@ public final class ClientSession {
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
+    private var captureEpoch = UUID()
+    private var lastFrameSequence: UInt32 = 0
     var appObservers: [NSObjectProtocol] = []
 
     /// Private mode: when the target app launches (or relaunches) after the
@@ -278,6 +288,7 @@ public final class ClientSession {
 
     func configCapture() -> CaptureOptions {
         var o = config.capture
+        o.nativeVideo = connection.usesVideo
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
@@ -304,7 +315,9 @@ public final class ClientSession {
             halt(nack: nil)
             data["task_id"] = taskID
         }
-        data["after_ticks"] = String(mach_absolute_time())
+        let ticks = mach_absolute_time()
+        capturer?.requestEvidence(after: ticks)
+        data["after_ticks"] = String(ticks)
         resumeInput()
         send(EventType.inputTextAppend, data)
     }
@@ -364,8 +377,18 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        guard ledger.observe(f.seq, changed: latest != f.mapping) else { return }
+        lastFrameSequence = f.seq
+        var meta = f.meta
+        if connection.usesVideo {
+            guard let video = f.videoBuffer else { return }
+            let stamp = Int64(f.ts * 1_000_000_000)
+            meta.video_time_ns = stamp
+            connection.sendVideo(video.pixels, nanoseconds: stamp)
+        } else if !connection.observeLocal(f) {
+            connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+        }
+        send(EventType.mediaFrameMeta, meta)
         if latest != f.mapping {
             // Returning to the same display later must not revive old coordinates.
             frames.removeAll()
@@ -484,13 +507,11 @@ public final class ClientSession {
             guard env.session == sessionID, let p = try? env.payload(CommandProgress.self) else { return }
             streamed = true
             switch p.phase {
-            case "begin": activeProposals.insert(p.cmd_id)
+            case "begin": guard ledger.begin(p.cmd_id, p.frame_seq) else { return }
             case "ready":
-                guard activeProposals.remove(p.cmd_id) != nil else { return }
-                ready[p.cmd_id] = p.frame_seq
+                guard ledger.ready(p.cmd_id, p.frame_seq) else { return }
             case "cancelled", "unknown", "failed", "acknowledged":
-                activeProposals.remove(p.cmd_id)
-                ready[p.cmd_id] = nil
+                ledger.end(p.cmd_id)
                 if inFlight?.cmd_id == p.cmd_id { halt(nack: nil) }
                 queue.removeAll { $0.cmd_id == p.cmd_id }
             default: break
@@ -502,7 +523,7 @@ public final class ClientSession {
                 for var cmd in c.cmds {
                     if cmd.frame_seq == nil { cmd.frame_seq = c.frame_seq }
                     if streamed {
-                        guard let basis = ready.removeValue(forKey: cmd.cmd_id), basis == cmd.frame_seq else { continue }
+                        guard let seq = cmd.frame_seq, ledger.consume(cmd.cmd_id, seq) else { continue }
                     }
                     queue.append(cmd)
                 }
@@ -659,7 +680,7 @@ public final class ClientSession {
 
     func staleTarget(_ cmd: WireCommand, _ command: Command) -> Bool {
         guard let point = command.point, let seq = cmd.frame_seq else { return false }
-        guard let mapping = frames[seq], mapping == latest else { return true }
+        guard ledger.contains(seq), let mapping = frames[seq], mapping == latest else { return true }
         let now = clock.now()
         if history.isStale(seq: seq, now: now, point: point) { return true }
         if case .drag(_, _, let x, let y) = command {
@@ -774,7 +795,9 @@ public final class ClientSession {
             obs = .object(o)
         }
         if case .object(var o) = obs, out.ok {
-            o["completed_ticks"] = .string(String(mach_absolute_time()))
+            let ticks = mach_absolute_time()
+            o["completed_ticks"] = .string(String(ticks))
+            if out.via != "dry-run" && out.via != "noop" { capturer?.requestEvidence(after: ticks) }
             obs = .object(o)
         }
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
@@ -820,8 +843,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
-        activeProposals.removeAll()
-        ready.removeAll()
+        ledger.cancel()
         if scope == .escape {
             voice.flush()
             escapePressed()

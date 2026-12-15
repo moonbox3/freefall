@@ -308,7 +308,7 @@ def swift_structs(src: str) -> dict[str, dict[str, tuple[str, bool]]]:
     return out
 
 
-SWIFT_JSON = {"String": "string", "Bool": "boolean", "Double": "number", "Int": "integer", "UInt32": "integer", "UInt64": "integer",
+SWIFT_JSON = {"String": "string", "Bool": "boolean", "Double": "number", "Int": "integer", "UInt32": "integer", "UInt64": "integer", "Int64": "integer",
               "Int64": "integer", "NackScope": "string", "JSONValue": None}
 
 

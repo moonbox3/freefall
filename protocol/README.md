@@ -82,3 +82,49 @@ step before execution and writes the outcome to local History. It scopes
 task IDs to the connection and never restores old coordinate references,
 confirmation grants or raw command queues. Recovery is explicit and does
 not restore a provider's private conversation or a Live audio stream.
+
+## Native media
+
+The functional default is still the v1 WebSocket. The native build can also
+connect to a trusted Freefall peer with a Brain URL of the form
+`rtc+https://host/path`. The app names that host in the disclosure. Choosing
+this endpoint lets that peer receive screen media and participate in the
+command protocol. Use only an endpoint you trust to implement Freefall's
+policy, confirmations and command validation. The normal Python WebSocket
+server cannot answer SDP offers.
+
+1. The client POSTs a complete SDP offer to the corresponding HTTPS endpoint
+   as `application/sdp`. Return a successful HTTP response containing the
+   SDP answer. Redirects are refused. There is no trickle signaling or
+   configured TURN service. Deployment must provide reachable candidates.
+2. The client offers a send-only H.264 screen track and ordered
+   `freefall.v1` data channel. The channel carries UTF-8 JSON envelopes and
+   binary audio with the existing media header. Opening the channel starts
+   the normal session handshake. Control congestion ends the session.
+3. Video replaces the JPEG messages. Frame metadata includes
+   `video_time_ns`, the timestamp supplied to the WebRTC source, alongside
+   the original sequence, geometry and capture ticks. WebRTC can drop frames
+   or remap timestamps. The receiver must correlate decoded pictures to
+   metadata before issuing coordinate actions. Never assume that data
+   channel and RTP arrival order match. If the receiver cannot establish a
+   mapping, it must abstain. The local loopback test covers H.264 decode
+   and reliable control delivery, not provider-specific correlation.
+4. ScreenCaptureKit samples are coalesced before encoding. Normal selection
+   targets 4 FPS. After an input acknowledgement a complete later sample
+   is requested immediately, with a half-second burst up to 15 FPS by
+   default. Explicit CLI `--fps` applies to both. These are capture settings,
+   independent of provider image limits. Private mode applies the window
+   mask before native video submission and checks the target process again.
+
+The Rust session library is linked statically by `make native`. Its C ABI
+operates on a connection-owned handle, command IDs and frame sequences.
+It invalidates old display generations, records 64 frame IDs and checks
+command transitions. Swift retains platform resources, coordinate mappings
+and execution authority. The plain Swift package retains a compatible
+fallback. The Python planner still handles provider selection, execution
+policy, verification and task recovery in the standard workflow.
+
+The OpenAI Realtime planner reuses one connection per task. Each text/image
+turn provides its own input with conversation set to `none`. Abandoning a
+response closes that connection before another turn. Direct audio requests
+use a separate connection. Existing Live adapters keep their own sessions.

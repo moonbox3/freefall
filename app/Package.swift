@@ -16,6 +16,14 @@ let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
     ? [.unsafeFlags(["-F", cltFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])] : [])
 let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltFrameworks])] : []
 
+let rust = ProcessInfo.processInfo.environment["FREEFALL_RUST"] == "1"
+let rtc = ProcessInfo.processInfo.environment["FREEFALL_RTC"] == "1"
+let library = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("clients/target/release/libfreefall_runtime.a").path
+var clientDependencies: [Target.Dependency] = ["FreefallCore"]
+if rust { clientDependencies.append("SessionFFI") }
+if rtc { clientDependencies.append("WebRTC") }
+
 let package = Package(
     name: "Freefall",
     platforms: [.macOS(.v14)],
@@ -27,14 +35,15 @@ let package = Package(
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
     ],
     targets: [
+        .systemLibrary(name: "SessionFFI"),
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
         .target(name: "FreefallCore", swiftSettings: v5),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "FreefallClient",
-            dependencies: ["FreefallCore"],
-            swiftSettings: v5,
-            linkerSettings: [
+            dependencies: clientDependencies,
+            swiftSettings: v5 + (rust ? [.define("FREEFALL_RUST")] : []) + (rtc ? [.define("FREEFALL_RTC")] : []),
+            linkerSettings: (rust ? [.unsafeFlags(["-Xlinker", library])] : []) + [
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("ApplicationServices"),
@@ -53,7 +62,11 @@ let package = Package(
         .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
-            name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"],
-            swiftSettings: testSwift, linkerSettings: testLink),
+            name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"] + (rtc ? ["WebRTC"] : []),
+            swiftSettings: testSwift + (rtc ? [.define("FREEFALL_RTC")] : []), linkerSettings: testLink),
     ]
 )
+
+if rtc {
+    package.targets.append(.binaryTarget(name: "WebRTC", path: ".native/M158/WebRTC.xcframework"))
+}

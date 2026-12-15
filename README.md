@@ -39,6 +39,38 @@ make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
 
+## Native macOS build
+
+Run `make native` to build the Swift app and CLI with the Rust session engine
+and WebRTC. This build needs Swift 6 and Cargo (Rust 1.85 or later). It
+downloads a checksum-pinned WebRTC framework on the first run. The build
+does not install Python, run a model or start capture. Run `make native-test`
+for the Rust, Swift and synthetic local WebRTC checks.
+
+For a Python-free preview, start a local Ollama server with a vision model
+you already have. In the app, select **Local**, enter its model name, choose
+**Guide** or **Dry-run**, and set the Brain URL to `native://ollama`. Enter a
+typed request. From the CLI, substitute your installed model name below.
+
+```sh
+app/build/freefall-client connect --native-model qwen2.5vl:7b --mode dry-run \
+  --capture app --target-app TextEdit --text "Show where I could change the font" --once 30
+```
+
+The local preview sends one selected image and the request to Ollama on
+127.0.0.1 port 11434. It validates the response before showing a plan and
+does not inject input. It omits speech, task continuation and autonomous
+execution. Use a downloaded local model for on-device inference. Keep
+`make app` and the normal WebSocket brain for the full provider set,
+Live voice, Background and Drive. The native build also works with that
+brain when it is installed.
+
+For a compatible WebRTC peer, see the [media protocol](protocol/README.md#native-media).
+The project does not include a hosted WebRTC inference service.
+Local ad-hoc WebRTC builds use ordinary code signing because the app and
+framework have no common Team ID. Developer ID builds sign the nested
+framework and app with the same identity and enable hardened runtime.
+
 ## How it works
 
 <p align="center">

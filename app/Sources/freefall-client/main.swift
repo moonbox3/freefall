@@ -123,6 +123,8 @@ case "overlay-demo":
     OverlayDemo.run(args)
 case "-h", "--help", "help":
     print(usage)
+    print("  connect --native-model NAME --mode dry-run|guide --text REQUEST (local Ollama)")
+    print("  connect --brain rtc+https://HOST/PATH (requires make native and a Freefall peer)")
 default:
     print(usage)
     exit(2)

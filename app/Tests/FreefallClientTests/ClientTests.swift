@@ -672,6 +672,7 @@ import Testing
         let mapping = Mapping(shotW: 100, shotH: 100, display: display)
         session.latest = mapping
         #expect(session.staleTarget(cmd, click))
+        #expect(session.ledger.observe(5, changed: true))
         session.frames[5] = mapping
         session.history.record(seq: 5, ts: session.clock.now(), changedRect: nil)
         #expect(!session.staleTarget(cmd, click))
@@ -701,5 +702,40 @@ import Testing
         update("cancelled")
         receive(EventType.commands, wire)
         #expect(session.inFlight == nil && session.queue.isEmpty && starts == 1)
+    }
+}
+
+@Suite struct PacingTests {
+    @Test func actionRequiresLaterCompleteSample() {
+        var p = CapturePacing()
+        let throttled = !p.eligible(ticks: 3, now: 1.01, lastSent: 1, fps: 4)
+        #expect(throttled)
+        p.request(after: 5, now: 1.01)
+        let ignoredIdle = !p.eligible(ticks: nil, now: 1.02, lastSent: 1, fps: 4)
+        #expect(ignoredIdle)
+        let ignoredOld = !p.eligible(ticks: 5, now: 1.03, lastSent: 1, fps: 4)
+        #expect(ignoredOld)
+        let fresh = p.eligible(ticks: 6, now: 1.04, lastSent: 1, fps: 4)
+        #expect(fresh)
+        #expect(p.needsEvidence)
+        p.sent(ticks: 6)
+        #expect(!p.needsEvidence)
+        let ignoredReordered = !p.eligible(ticks: 4, now: 1.05, lastSent: 1.04, fps: 4)
+        #expect(ignoredReordered)
+        let burst = p.eligible(ticks: 7, now: 1.10, lastSent: 1.04, fps: 4)
+        #expect(burst)
+        let backToIdle = !p.eligible(ticks: 8, now: 2, lastSent: 1.95, fps: 4)
+        #expect(backToIdle)
+    }
+
+    @Test func producerCoalescesWhileWorkerIsBusy() {
+        let pending = LatestSample<Int>()
+        #expect(pending.offer(1))
+        #expect(!pending.offer(2))
+        #expect(pending.take() == 2)
+        #expect(!pending.offer(3))
+        #expect(pending.take() == 3)
+        #expect(pending.take() == nil)
+        #expect(pending.offer(4))
     }
 }

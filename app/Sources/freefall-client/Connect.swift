@@ -13,11 +13,16 @@ enum Connect {
         app.setActivationPolicy(.accessory)
         var cfg = SessionConfig()
         if let b = args.options["brain"] {
-            let s = b.contains("/v1/") ? b : b.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/v1/session"
+            let s = b.hasPrefix("rtc+https:") || b.contains("/v1/") ? b : b.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/v1/session"
             guard let u = URL(string: s) else { fail("bad --brain URL") }
             cfg.brainURL = u
         }
-        cfg.mode = args.mode(default: .background)
+        if let model = args.options["native-model"] {
+            guard args.options["brain"] == nil else { fail("Use either --brain or --native-model") }
+            cfg.localModel = model
+            cfg.brainURL = URL(string: "native://ollama")!
+        }
+        cfg.mode = args.mode(default: cfg.localModel == nil ? .background : .dryRun)
         cfg.driveConsent = args.flags.contains("drive-consent")
         if cfg.mode == .drive && !cfg.driveConsent { fail("drive mode needs --drive-consent (it moves your real pointer)") }
         cfg.targetApp = args.app
@@ -28,6 +33,7 @@ enum Connect {
         cfg.captureMode = capture
         if let c = args.options["confirmations"] { cfg.confirmations = (c != "off") }
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
+        if args.options["fps"] != nil { cfg.capture.actionFPS = cfg.capture.maxFPS }
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
         if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
@@ -65,8 +71,8 @@ enum Connect {
         s.events.connected = { c in
             log("session.created \(c.session) brain=\(c.brain ?? "?") provider=\(c.provider ?? "?") decider=\(c.decider ?? "?")")
             if let text = args.options["text"] {
-                // Give capture a moment so the brain has a frame to plan on.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("input.text.append \"\(text)\""); s.sendText(text) }
+                // The brain waits for the first observation.
+                s.sendText(text)
             }
             if args.flags.contains("live") || args.options["live-provider"] != nil {
                 log("live.start \(args.options["live-provider"] ?? "(brain default)")")

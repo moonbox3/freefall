@@ -10,6 +10,7 @@
 # Notarization is a separate, manual step (xcrun notarytool); this script never
 # uploads anything.
 set -eu
+. "$(dirname "$0")/native.sh"
 cd "$(dirname "$0")/.."
 
 CONFIG="${FREEFALL_CONFIG:-release}"
@@ -28,6 +29,18 @@ make_app() {
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$BIN/$exe" "$app/Contents/MacOS/$name"
+  if [ "$name" = Freefall ] && [ "${FREEFALL_RTC:-0}" = 1 ]; then
+    frameworks="$app/Contents/Frameworks"
+    mkdir -p "$frameworks"
+    ditto "$BIN/WebRTC.framework" "$frameworks/WebRTC.framework"
+    cp .native/M158/WebRTC.xcframework/LICENSE "$app/Contents/Resources/WebRTC-LICENSE"
+    if [ -n "$SIGN_ID" ]; then
+      codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$frameworks/WebRTC.framework"
+    else
+      codesign --force --sign - "$frameworks/WebRTC.framework"
+    fi
+    install_name_tool -add_rpath '@executable_path/../Frameworks' "$app/Contents/MacOS/$name"
+  fi
   cp "$plist" "$app/Contents/Info.plist"
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
@@ -35,6 +48,9 @@ make_app() {
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
     codesign --force --options runtime --timestamp --entitlements "$ents" --sign "$SIGN_ID" "$app"
+  elif [ "$name" = Freefall ] && [ "${FREEFALL_RTC:-0}" = 1 ]; then
+    # Local ad-hoc binaries have no shared Team ID with dynamic frameworks.
+    codesign --force --entitlements "$ents" --sign - "$app"
   else
     codesign --force --options runtime --entitlements "$ents" --sign - "$app"
   fi
@@ -47,12 +63,19 @@ make_app "Freefall" FreefallApp Resources/Freefall-Info.plist Resources/Freefall
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/freefall-client" "$OUT/freefall-client"
+if [ "${FREEFALL_RTC:-0}" = 1 ]; then
+  install_name_tool -add_rpath '@executable_path/Freefall.app/Contents/Frameworks' "$OUT/freefall-client"
+fi
 if [ -n "$SIGN_ID" ]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$OUT/freefall-client"
+elif [ "${FREEFALL_RTC:-0}" = 1 ]; then
+  codesign --force --sign - "$OUT/freefall-client"
 else
   codesign --force --options runtime --sign - "$OUT/freefall-client"
 fi
 
+codesign --verify --deep --strict "$OUT/Freefall.app"
+"$OUT/freefall-client" --help >/dev/null
 plutil -lint "$OUT/Freefall.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
 echo "==> done: $OUT/Freefall.app $OUT/FixtureApp.app $OUT/freefall-client"
 if [ -z "$SIGN_ID" ]; then

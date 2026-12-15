@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 
 /// One encoded screen frame, ready for the wire.
 public struct CapturedFrame: Sendable {
+    // ScreenCaptureKit and the mask renderer yield immutable, retained frames.
+    struct Video: @unchecked Sendable { let pixels: CVPixelBuffer }
+    var videoBuffer: Video?
     public var jpeg: Data
     public var seq: UInt32
     public var ts: Double
@@ -33,7 +36,9 @@ public struct CapturedFrame: Sendable {
 }
 
 public struct CaptureOptions: Sendable {
+    var nativeVideo = false
     public var maxFPS: Double = 4
+    public var actionFPS: Double = 15
     public var maxEdge: Int = 1280
     public var jpegQuality: Double = 0.7
     /// Send at least one frame this often even when nothing changed (s).
@@ -72,7 +77,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public var onLog: ((String) -> Void)?
     var stream: SCStream?
     let queue = DispatchQueue(label: "freefall.capture")
+    private let producer = DispatchQueue(label: "freefall.capture.samples")
+    private let pending = LatestSample<CMSampleBuffer>()
+    private var pacing = CapturePacing()
+    private var deferred: CMSampleBuffer?
+    private var scheduled = false
     var gate = FrameGate()
+
+    public func requestEvidence(after ticks: UInt64) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.pacing.request(after: ticks, now: self.clock.now())
+            self.flushDeferred()
+        }
+    }
     var seq: UInt32 = 0
     // ScreenCaptureKit displayTime and mach_absolute_time share the host clock.
     // Keep the original time even when JPEG encoding or delivery stalls.
@@ -176,7 +194,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             throw Self.stoppedError  // handled above; never capture on refuse
         }
         let s = SCStream(filter: filter, configuration: configuration(for: display), delegate: self)
-        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: producer)
         if stopped { throw Self.stoppedError }
         try await s.startCapture()
         stream = s
@@ -207,7 +225,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if area != fullDisplay {
             cfg.sourceRect = CGRect(x: area.x - fullDisplay.x, y: area.y - fullDisplay.y, width: area.widthPt, height: area.heightPt)
         }
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(min(120, max(1, options.maxFPS, options.actionFPS).rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true
         cfg.queueDepth = 3
@@ -316,7 +334,31 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }
+        guard type == .screen, sb.isValid, !stopped else { return }
+        let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
+        if let raw = info?[.status] as? Int, raw != SCFrameStatus.complete.rawValue {
+            // An idle callback must never displace a pending complete sample.
+            guard raw == SCFrameStatus.idle.rawValue else { return }
+            if pending.offer(sb, replace: false) { queue.async { [weak self] in self?.drain() } }
+        } else if pending.offer(sb) {
+            queue.async { [weak self] in self?.drain() }
+        }
+    }
+
+    private func drain() {
+        guard let sample = pending.take() else { return }
+        process(sample)
+        queue.async { [weak self] in self?.drain() }
+    }
+
+    private func flushDeferred() {
+        guard let sample = deferred else { return }
+        deferred = nil
+        process(sample)
+    }
+
+    private func process(_ sb: CMSampleBuffer) {
+        guard !stopped, sb.isValid, let pb = sb.imageBuffer else { return }
         refreshRegionIfDue()
         let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         // This frame's own geometry: masking and mapping never use another config's.
@@ -328,8 +370,24 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             heartbeatIfDue(pb, area: area)
             return
         }
+        // Retain the final change if the desktop goes idle before the next
+        // periodic slot. Re-check geometry and sample time when it is consumed.
+        let delay = pacing.delay(now: clock.now(), lastSent: lastSent, fps: options.maxFPS)
+        if delay > 0 {
+            deferred = sb
+            if !scheduled {
+                scheduled = true
+                queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.scheduled = false
+                    self?.flushDeferred()
+                }
+            }
+            return
+        }
+        deferred = nil
         sampleTicks = (info?[.displayTime] as? NSNumber)?.uint64Value
         framesSeen += 1
+        guard pacing.eligible(ticks: sampleTicks, now: clock.now(), lastSent: lastSent, fps: options.maxFPS) else { return }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         let grid = CVPixelBufferGetBaseAddress(pb).map {
@@ -338,38 +396,47 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
         let changed = gate.feed(grid, width: w, height: h)
-        if changed != nil || clock.now() - lastSent >= options.heartbeat {
+        if pacing.needsEvidence || changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
             emit(pb, width: w, height: h, changed: changed ?? [], area: area)
         }
     }
 
     func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry) {
-        guard clock.now() - lastSent >= options.heartbeat else { return }
+        guard deferred == nil, !pacing.needsEvidence, clock.now() - lastSent >= options.heartbeat else { return }
         emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area)
     }
 
     func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry) {
         guard !stopped else { return }
-        let jpeg: Data?
+        var video: CVPixelBuffer?
+        var jpeg: Data?
         var windows: Int?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id) else { return }
-            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: Self.windowBounds(pid: id.pid),
-                                            width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
-            else { return }
-            windows = out.windows
-            jpeg = out.jpeg
+            let rects = CaptureSource.maskRects(windows: Self.windowBounds(pid: id.pid),
+                mapping: Mapping(shotW: width, shotH: height, display: area))
+            guard !rects.isEmpty else { return }
+            windows = rects.count
+            let image = Self.masked(CIImage(cvPixelBuffer: pb), rects: rects, height: height)
+            if options.nativeVideo {
+                guard let masked = Self.renderVideo(image, width: width, height: height, context: ci) else { return }
+                video = masked
+            } else {
+                jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
+            }
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
+        } else if options.nativeVideo {
+            video = pb
         } else {
             jpeg = Self.jpeg(pb, quality: options.jpegQuality, context: ci)
         }
-        guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows)
+        guard !stopped, jpeg != nil || video != nil else { return }
+        send(jpeg ?? Data(), width: width, height: height, changed: changed, area: area, windows: windows, video: video)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -416,12 +483,23 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?) {
+    static func renderVideo(_ image: CIImage, width: Int, height: Int, context: CIContext) -> CVPixelBuffer? {
+        var destination: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
+                                  [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &destination) == kCVReturnSuccess,
+              let destination else { return nil }
+        context.render(image, to: destination)
+        return destination
+    }
+
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?,
+              video: CVPixelBuffer? = nil) {
         seq &+= 1
         let ts = clock.now()
+        pacing.sent(ticks: sampleTicks)
         lastSent = ts
         framesSent += 1
-        onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
+        onFrame(CapturedFrame(videoBuffer: video.map { .init(pixels: $0) }, jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
                               sampleTicks: sampleTicks, cropped: area != fullDisplay, windows: windows))
     }
 
