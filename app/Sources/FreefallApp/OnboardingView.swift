@@ -3,7 +3,7 @@ import FreefallCore
 import SwiftUI
 
 /// One page per permission, then pick a model, what Freefall sends (accepted
-/// once, before any frame leaves), a dry run, and "Say hi".
+/// once, before any frame leaves). The dry run and "Say hi" are optional.
 /// 540 x 470, hidden title bar.
 struct OnboardingView: View {
     enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, share, tryIt, sayHi }
@@ -18,9 +18,13 @@ struct OnboardingView: View {
 
     /// `page` and `replied` set the initial values of the matching @State, so the
     /// screenshot mode (`--shot onboarding*`) can open a specific onboarding page.
-    init(state: AppState, page: Page = .microphone, replied: Bool = false, finish: @escaping () -> Void = {}) {
+    init(state: AppState, page: Page? = nil, replied: Bool = false, finish: @escaping () -> Void = {}) {
         self.state = state
-        _page = State(initialValue: page)
+        // Explicit pages belong to the screenshot renderer, not live setup.
+        _page = State(initialValue: page ?? state.setup.resume(
+            microphone: MicStreamer.permission == .authorized,
+            screen: CGPreflightScreenCaptureAccess(),
+            accessibility: AXIsProcessTrusted()))
         _replied = State(initialValue: replied)
         self.finish = finish
     }
@@ -69,7 +73,9 @@ struct OnboardingView: View {
     var grantedPage: Page? { granted ? page : nil }
 
     func next() {
-        if let n = Page(rawValue: page.rawValue + 1) { page = n }
+        guard let next = Page(rawValue: page.rawValue + 1) else { return }
+        page = state.setup.advance(to: next, microphone: mic.status == .authorized,
+                                   screen: perms.screen, accessibility: perms.accessibility)
     }
 
     var progress: some View {
@@ -141,12 +147,7 @@ struct OnboardingView: View {
             .accessibilityLabel("Your talk shortcut: \(Freefall.talkShortcutWords). Works in any app.")
             .padding(.bottom, 16)
             HStack(spacing: 10) {
-                Button(replied ? "Start using Freefall" : "Start using Freefall") {
-                    state.onboarded = true
-                    finish()
-                }
-                .buttonStyle(PrimaryButton())
-                Button("Skip for now") { state.onboarded = true; finish() }.buttonStyle(LinkButton())
+                Button("Start using Freefall", action: finish).buttonStyle(PrimaryButton())
             }
         } else {
             HStack(spacing: 10) {
@@ -283,13 +284,13 @@ struct OnboardingView: View {
                     .disabled(state.demo == .running)
                 Button("Run a dry run") { state.runDemo() }.buttonStyle(SecondaryButton())
                     .disabled(state.demo == .running)
-                Button("Skip") { next() }.buttonStyle(LinkButton())
+                Button("Skip", action: finish).buttonStyle(LinkButton())
             } else {
                 Button("Run a dry run") { state.runDemo() }.buttonStyle(PrimaryButton())
                     .disabled(state.demo == .running)
                 Button("Try \u{201C}\(AppState.instantDemoText)\u{201D}") { state.runInstantDemo() }.buttonStyle(SecondaryButton())
                     .disabled(state.demo == .running)
-                Button("Skip") { next() }.buttonStyle(LinkButton())
+                Button("Skip", action: finish).buttonStyle(LinkButton())
             }
         }
     }

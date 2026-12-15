@@ -82,7 +82,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { state.connect() }
+        if !state.onboarded {
+            show("onboarding")
+        } else if !state.disclosureAccepted || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) {
+            state.connect()
+        }
+        // If macOS needs a new grant after a rebuild, leave the menu bar
+        // available. The first request can connect without replaying setup.
     }
 
     func applicationWillTerminate(_ n: Notification) {
