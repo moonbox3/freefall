@@ -284,6 +284,8 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 lines.append(c["line"])
                 await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            # The verifier needs an observation after the last acknowledged input.
+            await ws.send(frame(18, "red"))
             await until(ws, "task.updated", state="done")
             assert lines == ['type #1 "Jev"', "press #2", 'done "searched"']
             msgs = planner.calls[0]["messages"]

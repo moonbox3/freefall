@@ -61,6 +61,7 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    frame_seq: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -200,10 +201,10 @@ class Resolver:
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
-    def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+    def _found(self, c: dict, via: str, t0: float, score: float, basis: Frame | None) -> Found:
         return Found(
             int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2), describe(c), via,
-            (time.perf_counter() - t0) * 1000, score, c.get("role", ""),
+            (time.perf_counter() - t0) * 1000, score, c.get("role", ""), basis.seq if basis else None,
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -241,6 +242,7 @@ class Resolver:
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         while self.ax_query is not None:
+            basis = self.frame()
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
@@ -248,7 +250,7 @@ class Resolver:
             if m:
                 c, s = m
                 self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s)
+                return self._found(c, "ax", t0, s, basis)
             if time.perf_counter() >= deadline:
                 break
             await asyncio.sleep(0.25)
@@ -256,7 +258,7 @@ class Resolver:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+                return self._found(c, "ax+choice", t0, 0.8, basis)
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
@@ -265,6 +267,6 @@ class Resolver:
                 pt = None
             if pt:
                 self.stats["grounder"] += 1
-                return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7)
+                return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7, frame_seq=frame.seq)
         self.stats["miss"] += 1
         return None

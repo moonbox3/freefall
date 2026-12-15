@@ -29,6 +29,7 @@ pub mod ev {
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
     pub const COMMANDS: &str = "computer.commands";
+    pub const COMMAND_PROGRESS: &str = "computer.command.progress";
     pub const SAFETY_STARTED: &str = "computer.safety.started";
     pub const SAFETY_FINISHED: &str = "computer.safety.finished";
     pub const CONFIRM_REQUEST: &str = "confirm.request";
@@ -48,8 +49,8 @@ pub const CLIENT_TO_BRAIN: [&str; 15] = [
     ev::TASK_ACTIVATE, ev::TASK_DISMISS, ev::TASK_FINISH, ev::CONFIRM_REPLY, ev::CLIENT_STATE, ev::FRAME_META,
     ev::LIVE_START, ev::LIVE_STOP, ev::AX_RESULT, ev::AX_ELEMENTS,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
-    ev::SESSION_CREATED, ev::LABEL_UPDATED, ev::COMMANDS, ev::SAFETY_STARTED, ev::SAFETY_FINISHED,
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
+    ev::SESSION_CREATED, ev::LABEL_UPDATED, ev::COMMANDS, ev::COMMAND_PROGRESS, ev::SAFETY_STARTED, ev::SAFETY_FINISHED,
     ev::CONFIRM_REQUEST, ev::INK_DRAW, ev::SAY, ev::TASK_UPDATED, ev::CLOCK_REPORT, ev::ERROR, ev::LIVE_STATE,
     ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::AX_QUERY,
 ];

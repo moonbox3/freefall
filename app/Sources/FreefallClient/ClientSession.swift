@@ -66,6 +66,8 @@ public struct SessionEvents {
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
+    public var commandStarted: (WireCommand) -> Void = { _ in }
+    public var progress: (CommandProgress) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
@@ -88,6 +90,10 @@ public final class ClientSession {
     public let connection: BrainConnection
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
+    public private(set) var supportsContinuations = false
+    private var ready: [String: UInt32] = [:]
+    private var streamed = false
+    private var activeProposals = Set<String>()
     public private(set) var busy = false
     public private(set) var stopped = false
     var capturer: ScreenCapturer?
@@ -291,6 +297,18 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
+    public func continueTask(text: String, receipts: String, steering taskID: String?) {
+        guard supportsContinuations else { return }
+        var data = ["text": text, "receipts": receipts, "continuation": taskID == nil ? "resume" : "steer"]
+        if let taskID {
+            halt(nack: nil)
+            data["task_id"] = taskID
+        }
+        data["after_ticks"] = String(mach_absolute_time())
+        resumeInput()
+        send(EventType.inputTextAppend, data)
+    }
+
     public func sendText(_ text: String) {
         resumeInput()
         send(EventType.inputTextAppend, ["text": text])
@@ -348,6 +366,10 @@ public final class ClientSession {
         guard connection.isOpen else { return }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
+        if latest != f.mapping {
+            // Returning to the same display later must not revive old coordinates.
+            frames.removeAll()
+        }
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
@@ -449,6 +471,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                supportsContinuations = c.continuations == true
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -457,9 +480,32 @@ public final class ClientSession {
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
             }
+        case EventType.commandProgress:
+            guard env.session == sessionID, let p = try? env.payload(CommandProgress.self) else { return }
+            streamed = true
+            switch p.phase {
+            case "begin": activeProposals.insert(p.cmd_id)
+            case "ready":
+                guard activeProposals.remove(p.cmd_id) != nil else { return }
+                ready[p.cmd_id] = p.frame_seq
+            case "cancelled", "unknown", "failed", "acknowledged":
+                activeProposals.remove(p.cmd_id)
+                ready[p.cmd_id] = nil
+                if inFlight?.cmd_id == p.cmd_id { halt(nack: nil) }
+                queue.removeAll { $0.cmd_id == p.cmd_id }
+            default: break
+            }
+            events.progress(p)
         case EventType.commands:
+            guard env.session == sessionID else { return }
             if let c = try? env.payload(CommandsEvent.self) {
-                queue += c.cmds.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
+                for var cmd in c.cmds {
+                    if cmd.frame_seq == nil { cmd.frame_seq = c.frame_seq }
+                    if streamed {
+                        guard let basis = ready.removeValue(forKey: cmd.cmd_id), basis == cmd.frame_seq else { continue }
+                    }
+                    queue.append(cmd)
+                }
                 pump()
             }
         case EventType.safetyStarted, EventType.safetyFinished:
@@ -611,6 +657,17 @@ public final class ClientSession {
 
     // MARK: - Commands
 
+    func staleTarget(_ cmd: WireCommand, _ command: Command) -> Bool {
+        guard let point = command.point, let seq = cmd.frame_seq else { return false }
+        guard let mapping = frames[seq], mapping == latest else { return true }
+        let now = clock.now()
+        if history.isStale(seq: seq, now: now, point: point) { return true }
+        if case .drag(_, _, let x, let y) = command {
+            return history.isStale(seq: seq, now: now, point: (x, y))
+        }
+        return false
+    }
+
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
@@ -621,6 +678,7 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
             return
         }
+        events.commandStarted(cmd)
         let ticket = generation
         let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
@@ -634,7 +692,7 @@ public final class ClientSession {
             runElement(cmd, command, backend: backend, ticket: ticket)
             return
         }
-        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        if staleTarget(cmd, command) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
@@ -662,6 +720,10 @@ public final class ClientSession {
         }
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            if self.staleTarget(cmd, command) {
+                self.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
             self.work.async {
                 let out = backend.execute(command, mapping: mapping)
                 DispatchQueue.main.async {
@@ -711,6 +773,10 @@ public final class ClientSession {
             o["planned"] = .array(out.planned.prefix(12).map { .string($0.describe) })
             obs = .object(o)
         }
+        if case .object(var o) = obs, out.ok {
+            o["completed_ticks"] = .string(String(mach_absolute_time()))
+            obs = .object(o)
+        }
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
     }
 
@@ -754,6 +820,8 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        activeProposals.removeAll()
+        ready.removeAll()
         if scope == .escape {
             voice.flush()
             escapePressed()

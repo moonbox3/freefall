@@ -38,6 +38,7 @@ import Testing
         "AXElements": { _ = try JSONDecoder().decode(AXElements.self, from: $0) },
         "SessionCreated": { _ = try JSONDecoder().decode(SessionCreated.self, from: $0) },
         "LabelUpdated": { _ = try JSONDecoder().decode(LabelUpdated.self, from: $0) },
+        "CommandProgress": { _ = try JSONDecoder().decode(CommandProgress.self, from: $0) },
         "CommandsEvent": { _ = try JSONDecoder().decode(CommandsEvent.self, from: $0) },
         "WireCommand": { _ = try JSONDecoder().decode(WireCommand.self, from: $0) },
         "SafetyEvent": { _ = try JSONDecoder().decode(SafetyEvent.self, from: $0) },

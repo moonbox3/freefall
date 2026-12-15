@@ -163,6 +163,7 @@ class LiveAgent:
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
+        self.ref_serial = 0
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
         self.loops: list[asyncio.Task] = []
@@ -192,6 +193,7 @@ class LiveAgent:
         await self.backend.close()
 
     def cancel_tools(self) -> None:
+        self.refs.clear()
         for t in list(self.tasks):
             t.cancel()
 
@@ -340,7 +342,10 @@ class LiveAgent:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        self.ref_serial += 1
+        key = f"t{self.ref_serial}"
+        if len(self.refs) >= 256:
+            self.refs.pop(next(iter(self.refs)))
         self.refs[key] = found
         return key
 
@@ -351,7 +356,7 @@ class LiveAgent:
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, int | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m = REF.search(line)
         if m:
@@ -359,25 +364,28 @@ class LiveAgent:
             if desc:
                 f = await self.resolver.find(desc)
                 if f is None:
-                    return None, f"could not find {desc!r} on screen"
+                    return None, f"could not find {desc!r} on screen", None
                 self._ref(f)
             else:
                 f = self.refs.get(m.group(3))
                 if f is None:
-                    return None, f"unknown ref {m.group(3)}"
-            return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
+                    return None, f"unknown ref {m.group(3)}", None
+            if f.frame_seq is None:
+                return None, "target has no observation", None
+            return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None, f.frame_seq
         frame = self.s.ring.newest()
         p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
-            return None, f"bad line {line!r}: {p.reason}"
+            return None, f"bad line {line!r}: {p.reason}", None
         if p is None:
-            return None, f"not a command: {line!r}"
+            return None, f"not a command: {line!r}", None
         if p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
-            near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
-            if not near:
-                return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
-        return line, None
+            for f in reversed(self.refs.values()):
+                if f.frame_seq is not None and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX:
+                    return line, None, f.frame_seq
+            return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates", None
+        return line, None, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
@@ -387,10 +395,10 @@ class LiveAgent:
         done: list[str] = []
         async with self.act_lock:
             for line in lines[:12]:
-                resolved, err = await self._resolve_line(line.strip())
+                resolved, err, basis = await self._resolve_line(line.strip())
                 if err:
                     return {"ok": False, "done": done, "error": err}
-                out = await self.s.live_act([resolved])
+                out = await self.s.live_act([resolved], frame_seq=basis)
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
@@ -399,14 +407,23 @@ class LiveAgent:
         return {"ok": True, "done": done}
 
     async def tool_check(self, question: str = "") -> dict:
+        # The ring may still contain only pre-action frames after a timeout.
+        # Prefer its newest frame, but recheck against any intervening action.
         if self.last_act_t is not None:
-            # look at a frame taken after the last action
-            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+            cutoff = self.last_act_t + 0.15
+            await self.s.ring.wait_for(lambda f: f.t > cutoff and self.s.observation_valid(f), timeout=1.2)
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
+        if self.last_act_t is not None and frame.t <= self.last_act_t + 0.15:
+            return {"ok": False, "error": "waiting for a fresh post-action frame"}
+        if self.last_act_t is not None and not self.s.observation_valid(frame):
+            return {"ok": False, "error": "waiting for a fresh capture after input"}
+        action = self.last_act_t
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
         answers = await asyncio.wait_for(self.decider.decide([q], images=[frame]), 8)
+        if action != self.last_act_t or self.act_lock.locked():
+            return {"ok": False, "error": "input changed during verification"}
         self.metrics.decisions += 1
         p = answers[0].probability if answers else None
         if p is None:

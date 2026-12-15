@@ -662,3 +662,44 @@ import Testing
         #expect(code != nil && code! < 128)
     }
 }
+
+@Suite struct ObservationTests {
+    @Test func visualReferencesNeedTheOriginalMapping() {
+        let session = ClientSession(config: SessionConfig())
+        let cmd = WireCommand(cmdID: "c", line: "click 10 12", frameSeq: 5)
+        let click = Command.click(x: 10, y: 12, button: .left, count: 1)
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1)
+        let mapping = Mapping(shotW: 100, shotH: 100, display: display)
+        session.latest = mapping
+        #expect(session.staleTarget(cmd, click))
+        session.frames[5] = mapping
+        session.history.record(seq: 5, ts: session.clock.now(), changedRect: nil)
+        #expect(!session.staleTarget(cmd, click))
+        session.latest?.display.x = 20
+        #expect(session.staleTarget(cmd, click))
+    }
+
+    @Test func partialAndCancelledCommandsNeverReachTheExecutor() throws {
+        let session = ClientSession(config: SessionConfig())
+        var starts = 0
+        session.events.commandStarted = { _ in starts += 1 }
+        func receive(_ type: String, _ data: JSONValue) {
+            session.handle(Envelope(type: type, session: "s", ts: 0, data: data))
+        }
+        receive(EventType.sessionCreated, ["session": "s", "brain": "test", "continuations": true])
+        func update(_ phase: String) {
+            receive(EventType.commandProgress, ["phase": .string(phase), "cmd_id": "c", "frame_seq": 5, "characters": 4])
+        }
+        let wire = try JSONValue.from(CommandsEvent(cmds: [WireCommand(cmdID: "c", line: "wait 100", frameSeq: 5, mode: "dry-run")]))
+        update("begin")
+        update("delta")
+        receive(EventType.commands, wire)
+        #expect(starts == 0)
+        update("ready")
+        receive(EventType.commands, wire)
+        #expect(starts == 1)
+        update("cancelled")
+        receive(EventType.commands, wire)
+        #expect(session.inFlight == nil && session.queue.isEmpty && starts == 1)
+    }
+}

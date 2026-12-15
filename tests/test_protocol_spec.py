@@ -224,7 +224,7 @@ def test_every_frame_of_a_fake_dry_run_session_validates():
         sent: list = []
         create = DEFS["SessionCreate"]["examples"][0]
         assert not errors(envelope("session.create", create))
-        await s.create(create)
+        await s.create(dict(create, capabilities=["capture.ticks", "command.lifecycle"]))
         s.media(HEADER.pack(1, 0.5, 17) + jpeg())
         await client_says(s, "media.frame.meta", sent, seq=17, width=128, height=96, display=1, scale=2.0,
                           changed_rect=[])
@@ -308,7 +308,7 @@ def swift_structs(src: str) -> dict[str, dict[str, tuple[str, bool]]]:
     return out
 
 
-SWIFT_JSON = {"String": "string", "Bool": "boolean", "Double": "number", "Int": "integer", "UInt32": "integer",
+SWIFT_JSON = {"String": "string", "Bool": "boolean", "Double": "number", "Int": "integer", "UInt32": "integer", "UInt64": "integer",
               "Int64": "integer", "NackScope": "string", "JSONValue": None}
 
 

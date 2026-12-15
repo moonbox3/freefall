@@ -494,3 +494,122 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_stream_progress_and_interrupted_receipt(monkeypatch):
+    class Planner(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            yield "click"
+            yield " 4 6\n"
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client(capabilities=["command.lifecycle"]) as (ws, s):
+            await send(ws, "input.text.append", text="test lifecycle")
+            for phase in ["begin", "delta", "ready"]:
+                update = await until(ws, "computer.command.progress", phase=phase)
+                assert update["frame_seq"] == 17
+                if phase == "begin":
+                    key = update["cmd_id"]
+                assert update["cmd_id"] == key
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["cmd_id"] == key
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[key])
+            await until(ws, "computer.command.progress", cmd_id=key, phase="unknown")
+            await until(ws, "task.updated", state="stopped")
+            await ack(ws, cmd)
+            assert not s.pending and s.awaiting_receipt is None
+
+    asyncio.run(run())
+
+
+def test_resume_and_steering_require_new_frames(monkeypatch):
+    planner = FakeProvider(script=['click 4 6\n', 'done "redirected"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(capabilities=["command.lifecycle"]) as (ws, s):
+            await send(ws, "input.text.append", text="click", continuation="resume", receipts="click unknown")
+            await until(ws, "computer.label.updated", label="Thinking")
+            await asyncio.sleep(0.03)
+            assert not planner.calls
+            await ws.send(frame(18))
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["frame_seq"] == 18 and "click unknown" in planner.calls[0]["messages"][1].content
+            await send(ws, "input.text.append", text="instead read the result", task_id=str(s.current), continuation="steer")
+            await until(ws, "computer.command.progress", cmd_id=first["cmd_id"], phase="unknown")
+            await until(ws, "computer.label.updated", label="Thinking")
+            await ack(ws, first)  # A late result cannot satisfy the new task.
+            await asyncio.sleep(0.03)
+            await ws.send(frame(19))
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["frame_seq"] == 19 and second["cmd_id"] != first["cmd_id"]
+            assert "instead read the result" in planner.calls[-1]["messages"][1].content
+            await ack(ws, second)
+            await until(ws, "computer.command.progress", phase="acknowledged")
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_live_reference_preserves_frame_and_rejects_eviction():
+    async def run():
+        async with client() as (ws, s):
+            await ws.send(frame(18))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await send(ws, "client.state", held=[])
+            await asyncio.sleep(0.03)
+            work = asyncio.create_task(s.live_act(["click 4 6"], frame_seq=17))
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["frame_seq"] == 17
+            await ack(ws, cmd)
+            await work
+            for seq in range(19, 19 + s.cfg.ring_size):
+                s.media(frame(seq))
+            assert "stale_target" in (await s.live_act(["click 4 6"], frame_seq=17))[0]
+
+    asyncio.run(run())
+
+
+def test_capture_barrier_excludes_delayed_frames_and_idle_heartbeats():
+    async def run():
+        async with client("background", target_app="FixtureApp", capabilities=["capture.ticks"]) as (ws, s):
+            job = asyncio.create_task(s.live_act(["click 4 6"], frame_seq=17))
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[
+                dict(cmd_id=cmd["cmd_id"], ok=True, at=1, observed={"completed_ticks": "1000"})
+            ])
+            await job
+            for seq, meta in [(18, {"sample_ticks": 999}), (19, {}), (20, {"sample_ticks": 1001})]:
+                s.media(frame(seq))
+                assert s.ring.newest().seq == seq - 1  # the JPEG alone is not an observation
+                await s.receive(json.dumps(dict(type="media.frame.meta", data=dict(seq=seq, display=7, **meta))))
+                assert s.observation_valid(s.ring.newest()) == (seq == 20)
+            assert (await s.brain().verification_frame()).seq == 20
+
+    asyncio.run(run())
+
+
+def test_reconnected_task_waits_for_new_mac_sample(monkeypatch):
+    planner = FakeProvider(script=['done "checked"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(capabilities=["capture.ticks", "command.lifecycle"]) as (ws, s):
+            await send(ws, "input.text.append", text="inspect draft", continuation="resume",
+                       after_ticks="100", receipts="type acknowledged, click unknown")
+            await until(ws, "computer.label.updated", label="Thinking")
+            for seq, tick in [(18, 90), (19, 101)]:
+                await ws.send(frame(seq))
+                await send(ws, "media.frame.meta", seq=seq, display=7, sample_ticks=tick)
+                await s.ring.wait_for(lambda f: f.seq == seq, 1)
+                if tick < 100:
+                    assert not planner.calls
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["frame_seq"] == 19 and c["line"] == 'done "checked"'
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())

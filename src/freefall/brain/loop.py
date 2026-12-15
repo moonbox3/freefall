@@ -157,6 +157,7 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
+        self._last_input_t: float | None = None
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -329,8 +330,10 @@ class Brain:
             return
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
-        if cmd.verb in MUTATING:
+        if cmd.verb in MUTATING and not res.error:
             self._last_dispatch_t = timing.dispatched_t
+            if res.injected:
+                self._last_input_t = timing.dispatched_t
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -463,6 +466,12 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    async def cancel_partial(self):
+        """Discard an incomplete, non-command or rejected line."""
+
+    async def command_progress(self, frame, length, *, complete=False):
+        """Adapters may track a partial line. Only parsed commands can be queued."""
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -547,8 +556,13 @@ class Brain:
 
         done_queued = False
 
-        def handle(parsed: list, now: float, ls: float | None) -> None:
+        async def handle(parsed: list, now: float, ls: float | None, length: int) -> None:
             nonlocal n_cmds, done_queued
+            if done_queued or not parsed or isinstance(parsed[0], Rejected):
+                await self.cancel_partial()
+                proposal = None
+            else:
+                proposal = await self.command_progress(frame, length, complete=True)
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -573,6 +587,8 @@ class Brain:
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
+                if proposal is not None:
+                    t.extra["proposal"] = proposal
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
@@ -590,14 +606,20 @@ class Brain:
                     break
                 if line_start is None and chunk.strip():
                     line_start = now
-                if "\n" in chunk:
-                    parsed = parser.feed(chunk)
-                    handle(parsed, now, line_start)
-                    line_start = now if parser.buffer.strip() else None
-                else:
-                    parser.feed(chunk)
+                parts = chunk.split("\n")
+                for part in parts[:-1]:
+                    length = len(parser.buffer) + len(part)
+                    await handle(parser.feed(part + "\n"), now, line_start, length)
+                    line_start = now
+                parser.feed(parts[-1])
+                if parser.buffer.strip() and not done_queued:
+                    await self.command_progress(frame, len(parser.buffer))
+                elif not parser.buffer.strip():
+                    line_start = None
             else:
-                handle(parser.flush(), self.clock.now(), line_start)
+                length = len(parser.buffer)
+                if length:
+                    await handle(parser.flush(), self.clock.now(), line_start, length)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -699,9 +721,15 @@ class Brain:
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
+    async def verification_frame(self):
+        frame = self.ring.newest()
+        if self._last_input_t is not None and (frame is None or frame.t <= self._last_input_t):
+            return None
+        return frame
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
-        frame = self.ring.newest()
+        frame = await self.verification_frame()
         if frame is None:
             return None
         answers = await self._decide(
@@ -717,7 +745,7 @@ class Brain:
 
     async def _verify_done(self, summary: str) -> float | None:
         await self._settle()  # the done turn may have acted: judge the frame that shows it
-        frame = self.ring.newest()
+        frame = await self.verification_frame()
         if frame is None:
             return None
         answers = await self._decide(

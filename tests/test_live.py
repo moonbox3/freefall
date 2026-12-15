@@ -349,3 +349,26 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+@pytest.mark.parametrize("latest_t", [9.9, 10.1, 10.3])
+def test_live_check_requires_post_action_frame(latest_t):
+    from freefall.capture.ring import FrameRing
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        ring = FrameRing()
+        ring.push(Frame(jpeg(), 1280, 831, t=9.0))
+        newest = ring.push(Frame(jpeg(), 1280, 831, t=latest_t))
+        decider = Mock(decide=AsyncMock(return_value=[Mock(probability=1.0)]))
+        agent = LiveAgent(Mock(ring=ring), FakeLiveBackend(), None, decider)
+        agent.last_act_t = 10.0
+        result = await agent.tool_check()
+        if latest_t < 10.15:
+            decider.decide.assert_not_awaited()
+            assert not result["ok"] and "fresh" in result["error"]
+        else:
+            assert result["answer"] == "yes"
+            assert decider.decide.await_args.kwargs["images"] == [newest]
+
+    asyncio.run(run())

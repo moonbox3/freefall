@@ -18,14 +18,17 @@ public struct CapturedFrame: Sendable {
     /// `Mapping` works unchanged.
     public var display: DisplayGeometry
     public var changedRect: [Int]?
+    public var sampleTicks: UInt64?
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
-        FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
+        var value = FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows)
+        value.sample_ticks = sampleTicks
+        return value
     }
 }
 
@@ -71,6 +74,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     let queue = DispatchQueue(label: "freefall.capture")
     var gate = FrameGate()
     var seq: UInt32 = 0
+    // ScreenCaptureKit displayTime and mach_absolute_time share the host clock.
+    // Keep the original time even when JPEG encoding or delivery stalls.
+    private var sampleTicks: UInt64?
     var lastSent: Double = -1
     let ci = CIContext(options: [.cacheIntermediates: false])
     var display: DisplayGeometry
@@ -315,12 +321,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: (info?[.displayTime] as? NSNumber)?.uint64Value) else { return }
+        sampleTicks = nil
         // Only complete frames carry new pixels; idle/blank/suspended do not.
         if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
             if status != .idle { return }
             heartbeatIfDue(pb, area: area)
             return
         }
+        sampleTicks = (info?[.displayTime] as? NSNumber)?.uint64Value
         framesSeen += 1
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -414,7 +422,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows))
+                              sampleTicks: sampleTicks, cropped: area != fullDisplay, windows: windows))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

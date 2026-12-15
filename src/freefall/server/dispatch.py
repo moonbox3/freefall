@@ -30,7 +30,7 @@ def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
     if (frame.width, frame.height, frame.meta.get("display")) != (
         latest.width,
@@ -38,7 +38,7 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
-    if frame.jpeg == latest.jpeg:
+    if now - frame.t <= 1.5 or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
@@ -143,6 +143,9 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        if (target(cmd, frame) and cmd.verb not in ELEMENT_REF_VERBS
+                and not any(f is frame for f in s.ring.latest(s.cfg.ring_size))):
+            return ExecResult(cmd, error="stale_target")
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -164,20 +167,71 @@ class WireSink(Executor):
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working")
+        s.awaiting_receipt = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        s.awaiting_receipt = None
         if not reply or reply.get("ok") is not True:
             return ExecResult(
                 cmd, error=(reply or {}).get("error") or "no acknowledgement"
             )
         if cmd.verb in MUTATING:
+            if "capture.ticks" in s.capabilities and s.mode != "dry-run":
+                observed = reply.get("observed")
+                raw = observed.get("completed_ticks") if isinstance(observed, dict) else None
+                ticks = s.host_ticks(raw)
+                s.capture_barrier = (ticks, frame.seq, frame.meta.get("display"))
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        return ExecResult(cmd, posted_t=s.clock.now(), injected=s.mode in ("background", "drive") and cmd.verb in MUTATING)
 
 
 class SessionBrain(Brain):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.proposals = {}
+        self.partial = None
+
+    async def progress(self, key, phase, length=0):
+        s = self.executor.s
+        seq = self.proposals[key]
+        if phase in ("cancelled", "acknowledged", "unknown", "failed"):
+            self.proposals.pop(key)
+        if "command.lifecycle" in s.capabilities:
+            await s.emit("computer.command.progress", cmd_id=key, phase=phase, frame_seq=seq, characters=length)
+
+    async def cancel_partial(self):
+        if self.partial is not None:
+            key, self.partial = self.partial, None
+            await self.progress(key, "cancelled")
+
+    async def command_progress(self, frame, length, *, complete=False):
+        s = self.executor.s
+        if self.partial is None:
+            s.serial += 1
+            self.partial = f"c_{s.serial:012d}"
+            self.proposals[self.partial] = frame.seq
+            await self.progress(self.partial, "begin", length)
+        elif length:
+            await self.progress(self.partial, "delta", length)
+        key = self.partial
+        if complete:
+            self.partial = None
+        return key
+
     async def _dispatch(self, cmd, timing, frame, assessment=None):
+        key = timing.extra.get("proposal") or await self.command_progress(frame, len(cmd.raw), complete=True)
+        s = self.executor.s
+        try:
+            await self.progress(key, "ready")
+            await self._execute_ready(cmd, timing, frame, key, assessment)
+        finally:
+            if key in self.proposals:
+                await self.progress(key, "unknown" if s.awaiting_receipt == key else "cancelled")
+                if s.awaiting_receipt == key:
+                    s.awaiting_receipt = None
+
+    async def _execute_ready(self, cmd, timing, frame, key, assessment):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
@@ -190,13 +244,19 @@ class SessionBrain(Brain):
             return
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
-        s.serial += 1
-        s.cmd_id = f"c_{s.serial:012d}"
+        s.cmd_id = key
         await s.emit("computer.safety.started", cmd_id=s.cmd_id)
         await super()._dispatch(cmd, timing, frame, assessment)
-        timing.extra["cmd_id"] = s.cmd_id
-        await self.report(timing)
         error = timing.extra.get("error")
+        if timing.extra.get("verdict") == "deny":
+            phase = "cancelled"
+        elif error:
+            phase = "unknown" if error == "no acknowledgement" else "failed"
+        else:
+            phase = "acknowledged"
+        await self.progress(key, phase)
+        timing.extra["cmd_id"] = key
+        await self.report(timing)
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             self.interrupt("command rejected")
@@ -231,17 +291,30 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
-        result = await super()._turn(turn)
-        await self.report_updates()
-        return result
+        try:
+            result = await super()._turn(turn)
+            await self.report_updates()
+            return result
+        finally:
+            self.partial = None
+            for key in list(self.proposals):
+                await self.progress(key, "cancelled")
 
     async def run(self, task):
         result = await super().run(task)
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def verification_frame(self):
+        s = self.executor.s
+        if s.capture_barrier is None:
+            return await super().verification_frame()
+        await self.ring.wait_for(s.observation_valid, timeout=1.2)
         frame = self.ring.newest()
+        return frame if frame and s.observation_valid(frame) else None
+
+    async def raw(self, lines, basis=None):
+        frame = basis or self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None

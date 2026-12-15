@@ -83,6 +83,23 @@ flowchart LR
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
 - **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
 
+### Redirect or resume a task on Mac
+
+In the Freefall text field, enter `/steer leave the draft open` to stop the
+current plan and give the planner a new instruction for the same goal. Use
+`/resume` to continue the latest task interrupted by disconnection or app
+restart. Use the same brain, provider, mode and capture settings. Stop and
+completed tasks are not automatically resumed. These commands require the
+updated app and Python brain.
+
+Freefall waits for a new screen sample and asks the planner to check the
+current state before proceeding. The continuation sends the task title and
+up to 12 recent action verbs and outcomes. It does not send stored command
+arguments, screens or audio as recovery context. The title itself may contain
+your original input. An unknown outcome means the action could have happened.
+Check sensitive changes before continuing. A continuation starts a new plan
+and leaves the previous record in History.
+
 ## Command line
 
 `make app` (or `make brain-only` to skip the app) puts the `freefall` command in `.venv`. To install by hand instead:

@@ -25,6 +25,7 @@ public enum EventType {
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
+    public static let commandProgress = "computer.command.progress"
     public static let commands = "computer.commands"
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
@@ -313,6 +314,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     public var height: Int
     public var display: UInt32
     public var scale: Double
+    public var sample_ticks: UInt64?
     public var changed_rect: [Int]?  // [x, y, w, h] in frame pixels; [] = unchanged (heartbeat)
     /// Screen area the frame shows, `[x, y, w, h]` in global points, when it is
     /// a crop (the target app's windows) rather than the whole display.
@@ -338,6 +340,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var session: String
     public var brain: String?
+    public var continuations: Bool?
     public var provider: String?
     public var decider: String?
 }
@@ -390,6 +393,13 @@ public struct WireCommand: Codable, Equatable, Sendable {
         self.mode = mode
         self.element = element
     }
+}
+
+public struct CommandProgress: Codable, Equatable, Sendable {
+    public var cmd_id: String
+    public var phase: String
+    public var frame_seq: UInt32
+    public var characters: Int
 }
 
 public struct CommandsEvent: Codable, Equatable, Sendable {
@@ -493,7 +503,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["capture.ticks", "command.lifecycle", "ax.query", "ax.elements", "live", "voice.out"]
     /// The push-to-talk shortcut (hold to talk, let go to send), as shown in
     /// the menu-bar popover, onboarding and Settings. Registered in
     /// FreefallApp/main.swift as Control + Space.

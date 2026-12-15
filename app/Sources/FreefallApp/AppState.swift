@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import CryptoKit
 import FreefallClient
 import FreefallCore
 import Security
@@ -28,6 +29,14 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var mode: String
     var notes: [String] = []
     var steps: [Step] = []
+    var recoveryScope: String?
+    var receipts: String {
+        steps.suffix(12).map { step in
+            let verb = CommandParser.parse(step.line)?.command?.verb ?? "action"
+            let outcome = step.status == .waiting ? "unknown" : (step.ok ? "acknowledged" : "failed")
+            return verb + " " + outcome
+        }.joined(separator: ", ")
+    }
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
 }
@@ -43,6 +52,7 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
+                interruptHistory()
                 active.close()
                 session = nil
                 status = .off
@@ -131,6 +141,21 @@ final class AppState: ObservableObject {
     let overlay = OverlayController()
     let brain = BrainProcess()
     var pendingText: [String] = []
+    private var connectedScope: String?
+    private var connectedModel: [String] = []
+    private var recoveryScope: String {
+        let scope = connectedModel + [brainURL, providerSpec, effectiveMode.rawValue, captureMode.rawValue,
+                     captureMode == .app ? privateApp : ""]
+        return Data(SHA256.hash(data: (try? JSONEncoder().encode(scope)) ?? Data())).base64EncodedString()
+    }
+
+    func interruptHistory() {
+        for i in tasks.indices where tasks[i].state == "active" {
+            tasks[i].state = "interrupted"
+            tasks[i].ended = Date()
+        }
+        HistoryStore.save(tasks)
+    }
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
@@ -162,6 +187,7 @@ final class AppState: ObservableObject {
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
+        if current != nil { interruptHistory() }
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -284,6 +310,7 @@ final class AppState: ObservableObject {
     func connect() {
         let attempt = UUID()
         connectionAttempt = attempt
+        if current != nil { interruptHistory() }
         session?.close()
         session = nil
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -348,6 +375,7 @@ final class AppState: ObservableObject {
 
     func openSession(at url: URL) {
         session?.close()
+        connectedScope = nil
         var cfg = SessionConfig()
         cfg.brainURL = url
         cfg.mode = effectiveMode
@@ -364,17 +392,20 @@ final class AppState: ObservableObject {
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         let s = ClientSession(config: cfg, overlay: overlay)
-        s.events.connected = { [weak self, weak s] _ in
+        s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
+            self.connectedModel = [created.provider ?? "", created.decider ?? ""]
+            self.connectedScope = self.recoveryScope
             self.status = .connected
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0) }
+            queued.forEach { self.submit($0, to: s) }
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
+            self.interruptHistory()
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -386,20 +417,59 @@ final class AppState: ObservableObject {
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
-        s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
-        s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s, let id = s.sessionID else { return }
+            var local = t
+            local.task_id = id + "/" + t.task_id
+            self.taskUpdated(local)
+        }
+        s.events.commandStarted = { [weak self, weak s] c in
+            guard let self, self.session === s, let i = self.tasks.firstIndex(where: { $0.state == "active" }) else { return }
+            self.tasks[i].steps.append(Step(id: c.cmd_id, line: "", text: "Awaiting result", status: .waiting, ok: false))
+            HistoryStore.save(self.tasks)
+        }
+        s.events.commandDone = { [weak self, weak s] c, out in
+            guard let self, self.session === s else { return }
+            self.commandDone(c, out)
+        }
+        s.events.clock = { [weak self, weak s] c in
+            guard let self, self.session === s else { return }
+            self.clock(c)
+        }
         s.events.log = { NSLog("Freefall: %@", $0) }
         status = .connecting
         session = s
         s.start()
     }
 
+    func submit(_ text: String, to session: ClientSession) {
+        let steer = text.hasPrefix("/steer ")
+        guard steer || text == "/resume" else { session.sendText(text); return }
+        guard session.supportsContinuations, connectedScope == recoveryScope else {
+            overlay.model.showError("Reconnect to a compatible brain before continuing.")
+            return
+        }
+        if steer {
+            guard let task = current, let id = task.id.split(separator: "/").last else {
+                overlay.model.showError("No running task to steer.")
+                return
+            }
+            session.continueTask(text: String(text.dropFirst(7)), receipts: task.receipts, steering: String(id))
+        } else {
+            guard current == nil, let task = tasks.first(where: { $0.recoveryScope == connectedScope }),
+                  task.state == "interrupted" else {
+                overlay.model.showError("No interrupted task for these settings.")
+                return
+            }
+            session.continueTask(text: task.title, receipts: task.receipts, steering: nil)
+        }
+    }
+
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t)  // also resumes input after a stop
+            submit(t, to: session)
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(t)
@@ -543,7 +613,7 @@ final class AppState: ObservableObject {
             if let n = t.notes { tasks[i].notes = n }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? Date() }
         } else {
-            tasks.insert(TaskRecord(id: t.task_id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? []), at: 0)
+            tasks.insert(TaskRecord(id: t.task_id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? [], recoveryScope: connectedScope), at: 0)
         }
         HistoryStore.save(tasks)
         demoProgress(t)
@@ -554,10 +624,12 @@ final class AppState: ObservableObject {
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         if let j = tasks[i].steps.firstIndex(where: { $0.id == c.cmd_id }) { tasks[i].steps[j] = s } else { tasks[i].steps.append(s) }
+        HistoryStore.save(tasks)
     }
 
     func clock(_ c: ClockReport) {
-        for i in tasks.indices {
+        guard let sessionID = session?.sessionID else { return }
+        for i in tasks.indices where tasks[i].id.hasPrefix(sessionID + "/") {
             if let j = tasks[i].steps.firstIndex(where: { $0.id == c.cmd_id }) {
                 tasks[i].steps[j].see = c.obs
                 tasks[i].steps[j].send = c.net

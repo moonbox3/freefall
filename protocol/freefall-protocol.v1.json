@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out"],
+  "x-capabilities": ["capture.ticks", "command.lifecycle", "ax.query", "ax.elements", "live", "voice.out"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop"],
   "$ref": "#/$defs/Envelope",
@@ -37,7 +37,7 @@
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements",
-          "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
+          "session.created", "computer.label.updated", "computer.commands", "computer.command.progress", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query"
         ]},
@@ -62,6 +62,7 @@
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
+        {"if": {"properties": {"type": {"const": "computer.command.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/CommandProgress"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
         {"if": {"properties": {"type": {"const": "confirm.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ConfirmRequest"}}}},
@@ -126,7 +127,13 @@
     "InputTextAppend": {
       "x-events": ["input.text.append"], "x-direction": "client-to-brain",
       "type": "object", "required": ["text"], "additionalProperties": false,
-      "properties": {"text": {"type": "string"}},
+      "properties": {
+        "text": {"type": "string"},
+        "continuation": {"enum": ["resume", "steer"]},
+        "after_ticks": {"type": "string", "pattern": "^[0-9]{1,20}$"},
+        "receipts": {"type": "string", "maxLength": 2048},
+        "task_id": {"type": "string"}
+      },
       "examples": [{"text": "show me a dry run"}]
     },
     "CommandResults": {
@@ -193,6 +200,7 @@
         "height": {"type": "integer", "minimum": 0},
         "display": {"$ref": "#/$defs/DisplayId"},
         "scale": {"type": "number"},
+        "sample_ticks": {"type": "integer", "minimum": 0},
         "changed_rect": {"type": "array", "items": {"type": "integer"}, "maxItems": 4},
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
         "windows": {"type": "integer", "minimum": 0}
@@ -255,6 +263,7 @@
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
+        "continuations": {"type": "boolean"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]}
       },
@@ -294,6 +303,17 @@
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}}
       },
       "examples": [{"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2}}]
+    },
+    "CommandProgress": {
+      "x-events": ["computer.command.progress"], "x-direction": "brain-to-client", "x-swift": "CommandProgress",
+      "type": "object", "required": ["cmd_id", "phase", "frame_seq", "characters"], "additionalProperties": false,
+      "properties": {
+        "cmd_id": {"type": "string"},
+        "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "characters": {"type": "integer", "minimum": 0},
+        "phase": {"enum": ["begin", "delta", "ready", "cancelled", "acknowledged", "failed", "unknown"]}
+      },
+      "examples": [{"cmd_id": "c_1", "phase": "ready", "frame_seq": 17, "characters": 0}]
     },
     "SafetyEvent": {
       "x-events": ["computer.safety.started", "computer.safety.finished"], "x-direction": "brain-to-client", "x-swift": "SafetyEvent",

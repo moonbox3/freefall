@@ -48,3 +48,37 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`).
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
+
+## Observation and command ordering
+
+The macOS client advertises two protocol v1 capabilities. Clients without
+them keep the older command and media flows.
+
+- `capture.ticks` pairs each binary JPEG with its matching `media.frame.meta`
+  before publishing it to the planner. A complete ScreenCaptureKit frame can
+  include `sample_ticks` (host display time). Idle heartbeats omit the field.
+  Successful input returns `observed.completed_ticks` as a decimal string
+  from the same Mac clock. A verification image must be later in sequence,
+  on the original display and sampled strictly after completion. Never
+  compare these ticks with Python monotonic seconds. If no image qualifies,
+  the outcome stays unverified. The legacy path can only compare receipt
+  times.
+- `command.lifecycle` enables `computer.command.progress` with the proposal
+  ID, original frame sequence, phase and character count. Streaming begins
+  with `begin` and optional `delta` events. A parsed line reaches `ready`
+  before the safety check. Only `computer.commands` can authorize dispatch
+  after that check. The client consumes each ready entry once. A proposal
+  ends as `cancelled`, `failed`, `unknown` or `acknowledged`. An acknowledgement
+  only describes dispatch. Task completion still needs a separate decision
+  about the effect. Progress contains no partial typed text.
+
+The brain advertises `session.created.continuations`. In `input.text.append`,
+`continuation` can be `resume` (idle session) or `steer` (matching active
+`task_id`). With capture ticks, `after_ticks` records the client's request
+time as decimal text. Both operations require a new frame. Optional
+`receipts` are untrusted context, never commands. Steering cancels the old
+job and its pending requests before replanning. The Mac stores a pending
+step before execution and writes the outcome to local History. It scopes
+task IDs to the connection and never restores old coordinate references,
+confirmation grants or raw command queues. Recovery is explicit and does
+not restore a provider's private conversation or a Live audio stream.
