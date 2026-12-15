@@ -763,6 +763,10 @@ class Brain:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error."""
         try:
+            scope = getattr(self.provider, "planning_session", None)
+            if scope is not None:
+                async with scope():
+                    return await self._run(task)
             return await self._run(task)
         except BaseException:
             for w in self._watchers:

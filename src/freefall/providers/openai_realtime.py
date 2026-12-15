@@ -1,6 +1,7 @@
-"""One explicit turn per WebSocket. Audio chunks are raw mono PCM16LE at 24 kHz."""
+"""Task-scoped WebSocket with isolated planner turns. Audio chunks are raw mono PCM16LE at 24 kHz."""
 
 import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 import base64
 import json
 import os
@@ -31,22 +32,58 @@ class OpenAIRealtime:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
-    async def stream(
-        self, messages, *, images=(), tools=(), max_tokens=800, audio=None
-    ):
-        """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
-        self.timing = StreamTiming()
+        self._planning = False
+        self._socket = None
+        self._resources = AsyncExitStack()
+
+    @asynccontextmanager
+    async def planning_session(self):
+        if self._planning:
+            raise ProviderError("Realtime planner is already in use")
+        self._planning = True
+        try:
+            yield
+        finally:
+            self._planning = False
+            self._socket = None
+            await self._resources.aclose()
+
+    def _connect(self):
         key = self.api_key or os.environ["OPENAI_API_KEY"]
         url = (
             self.base_url.replace("https://", "wss://", 1)
             + "/realtime?"
             + urlencode({"model": self.model})
         )
-        async with connect(
+        return connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),
             additional_headers={"Authorization": f"Bearer {key}"},
-        ) as ws:
+        )
+
+    @asynccontextmanager
+    async def _connection(self, persistent):
+        if not persistent:
+            async with self._connect() as ws:
+                yield ws
+            return
+        if self._socket is None:
+            self._socket = await self._resources.enter_async_context(self._connect())
+        try:
+            yield self._socket
+        except BaseException:
+            # A truncated response must never become input to the next turn.
+            self._socket = None
+            await self._resources.aclose()
+            raise
+
+    async def stream(
+        self, messages, *, images=(), tools=(), max_tokens=800, audio=None
+    ):
+        """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
+        self.timing = StreamTiming()
+        persistent = self._planning and audio is None
+        async with self._connection(persistent) as ws:
             self.timing.mark_headers()
 
             async def send(kind, **fields):
@@ -71,27 +108,17 @@ class OpenAIRealtime:
             if instructions:
                 session["instructions"] = "\n".join(instructions)
             await send("session.update", session=session)
+            items = []
             for message in messages:
                 if message.role in ("system", "developer"):
                     continue
                 kind = "output_text" if message.role == "assistant" else "input_text"
-                await send(
-                    "conversation.item.create",
-                    item={
-                        "type": "message",
-                        "role": message.role,
-                        "content": [{"type": kind, "text": message.content}],
-                    },
-                )
-            for frame in images:
-                await send(
-                    "conversation.item.create",
-                    item={
-                        "type": "message",
-                        "role": "user",
-                        "content": [image_part(frame)],
-                    },
-                )
+                items.append({"type": "message", "role": message.role,
+                              "content": [{"type": kind, "text": message.content}]})
+            items.extend({"type": "message", "role": "user", "content": [image_part(f)]} for f in images)
+            if not persistent:
+                for item in items:
+                    await send("conversation.item.create", item=item)
             size = 0
             if audio is not None:
                 async for chunk in audio:
@@ -103,7 +130,10 @@ class OpenAIRealtime:
                         )
             if size:
                 await send("input_audio_buffer.commit")
-            await send("response.create")
+            if persistent:
+                await send("response.create", response={"conversation": "none", "input": items})
+            else:
+                await send("response.create")
             while True:
                 event = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
                 if event["type"] == "response.output_text.delta":

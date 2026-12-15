@@ -222,3 +222,46 @@ class AdapterTests(IsolatedAsyncioTestCase):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
+
+
+def test_planner_reuses_socket_without_reusing_previous_inputs():
+    async def run():
+        provider = OpenAIRealtime(api_key="test")
+        ws = AsyncMock()
+        ws.recv.side_effect = ['{"type":"response.done","response":{"status":"completed"}}'] * 2
+        with patch("freefall.providers.openai_realtime.connect") as connect:
+            connect.return_value.__aenter__.return_value = ws
+            async with provider.planning_session():
+                for word in ["alpha", "bravo"]:
+                    assert [s async for s in provider.stream([Message("user", word)])] == []
+            connect.assert_called_once()
+            connect.return_value.__aexit__.assert_awaited_once()
+        requests = [json.loads(c.args[0]) for c in ws.send.await_args_list]
+        turns = [r["response"] for r in requests if r["type"] == "response.create"]
+        assert [r["input"][0]["content"][0]["text"] for r in turns] == ["alpha", "bravo"]
+        assert all(r["conversation"] == "none" for r in turns)
+
+    import asyncio
+    asyncio.run(run())
+
+
+def test_planner_closes_unfinished_stream_before_reusing_provider():
+    import asyncio
+
+    async def run():
+        provider = OpenAIRealtime(api_key="test")
+        ws = AsyncMock()
+        ws.recv.side_effect = ['{"type":"response.output_text.delta","delta":"click"}',
+                               '{"type":"response.done","response":{"status":"completed"}}']
+        with patch("freefall.providers.openai_realtime.connect") as connect:
+            connect.return_value.__aenter__.return_value = ws
+            async with provider.planning_session():
+                first = provider.stream([Message("user", "first")])
+                assert await anext(first) == "click"
+                await first.aclose()
+                connect.return_value.__aexit__.assert_awaited_once()
+                assert [x async for x in provider.stream([Message("user", "second")])] == []
+                assert connect.call_count == 2
+            assert connect.return_value.__aexit__.await_count == 2
+
+    asyncio.run(run())
