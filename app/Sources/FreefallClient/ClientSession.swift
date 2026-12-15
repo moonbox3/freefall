@@ -95,6 +95,7 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var supportsContinuations = false
     let ledger = SessionLedger()
+    let displayControl = DisplayControl()
     private var streamed = false
     public private(set) var busy = false
     public private(set) var stopped = false
@@ -160,6 +161,7 @@ public final class ClientSession {
 
     public func start() {
         KeyboardLayout.shared.warmUp()
+        connection.requestEvidence = { [weak self] ticks in self?.capturer?.requestEvidence(after: ticks) }
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
@@ -202,6 +204,8 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        closeDisplayControl()
+        overlay?.model.resetCanvas()
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -226,13 +230,17 @@ public final class ClientSession {
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
-        if config.captureEnabled { startCapture() }
+        if config.captureEnabled { startDisplayMonitoring(); startCapture() }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
     }
 
     func startCapture() {
         let epoch = UUID()
         captureEpoch = epoch
+        readingElements = false
+        pendingElements = nil
+        lastTable = nil
+        tables = ElementTableStore<AXNode>()
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async {
                 guard let self, self.captureEpoch == epoch else { return }
@@ -245,8 +253,9 @@ public final class ClientSession {
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
-                self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
+                guard let self, self.captureEpoch == epoch else { return }
+                self.events.log(e)
+                if e.contains("target app exited") { self.capturing = false }
             }
         }
         capturer = c
@@ -254,6 +263,7 @@ public final class ClientSession {
         Task {
             do { try await c.start() } catch {
                 await MainActor.run {
+                    guard self.captureEpoch == epoch else { return }
                     self.capturing = false
                     self.events.log("capture failed: \(error.localizedDescription)")
                 }
@@ -296,7 +306,22 @@ public final class ClientSession {
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
-        return o
+        return displayCaptureOptions(o)
+    }
+
+    func prepareDisplaySwitch(to id: UInt32) -> Bool {
+        guard config.captureEnabled, connection.isOpen, inFlight == nil, queue.isEmpty,
+              executor.held.isEmpty, connection.switchDisplay(to: id) else { return false }
+        halt(nack: nil)
+        captureEpoch = UUID()
+        frames.removeAll()
+        latest = nil
+        tables = ElementTableStore<AXNode>()
+        pendingElements = nil
+        lastTable = nil
+        readingElements = false
+        overlay?.model.resetCanvas()
+        return true
     }
 
     // MARK: - Outgoing
@@ -311,9 +336,16 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
-    public func continueTask(text: String, receipts: String, steering taskID: String?) {
+    public func continueTask(text: String, receipts: String, steering taskID: String?, referenceJPEG: Data? = nil) {
         guard supportsContinuations else { return }
         var data = ["text": text, "receipts": receipts, "continuation": taskID == nil ? "resume" : "steer"]
+        if let referenceJPEG {
+            guard connection.url.scheme == "native", referenceJPEG.count <= 65_536 else {
+                events.log("Reference images require native mode and at most 64 KiB.")
+                return
+            }
+            data["reference_jpeg"] = referenceJPEG.base64EncodedString()
+        }
         if let taskID {
             halt(nack: nil)
             data["task_id"] = taskID
@@ -326,6 +358,7 @@ public final class ClientSession {
     }
 
     public func sendText(_ text: String) {
+        if handleDisplayCommand(text) || handleCanvasCommand(text) { return }
         resumeInput()
         send(EventType.inputTextAppend, ["text": text])
     }
@@ -400,6 +433,9 @@ public final class ClientSession {
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        if overlay?.model.hasCanvas == true {
+            overlay?.model.refreshCanvas(mapping: f.mapping, clip: inkClip(f.mapping))
+        }
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
@@ -427,6 +463,7 @@ public final class ClientSession {
             return
         }
         readingElements = true
+        let epoch = captureEpoch
         let target = config.targetApp
         axWork.async { [weak self] in
             let t0 = Date()
@@ -434,7 +471,7 @@ public final class ClientSession {
             let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.captureEpoch == epoch else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
@@ -519,6 +556,7 @@ public final class ClientSession {
                 queue.removeAll { $0.cmd_id == p.cmd_id }
             default: break
             }
+            overlay?.model.commandPreview(p, mapping: frames[p.frame_seq], clip: p.target_x == nil ? nil : inkClip(frames[p.frame_seq]))
             events.progress(p)
         case EventType.commands:
             guard env.session == sessionID else { return }
@@ -592,6 +630,7 @@ public final class ClientSession {
     }
 
     func ink(_ i: InkDraw) {
+        if i.shape == "canvas" { showGuideCanvas(i); return }
         guard let o = overlay, let m = latest else { return }
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
@@ -754,7 +793,7 @@ public final class ClientSession {
                 return
             }
             self.work.async {
-                let out = backend.execute(command, mapping: mapping)
+                let out = backend.execute(command, mapping: mapping, modifier: cmd.modifier)
                 DispatchQueue.main.async {
                     if self.generation == ticket { self.finish(cmd, out) }
                 }
@@ -852,10 +891,12 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         ledger.cancel()
+        overlay?.model.clearCommandPreview()
         if scope == .escape {
             voice.flush()
             escapePressed()
         }
+        if scope != nil || inFlight != nil { overlay?.model.cancelFlight() }
         inFlight = nil
         busy = false
         generation = UUID()

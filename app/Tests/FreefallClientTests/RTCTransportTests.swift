@@ -101,6 +101,8 @@ import FreefallCore
     var answer: String?
     var speech: String?
     var image: String?
+    var previews: [String] = []
+    var referencedAudio = false
     client.signal = { [weak server] request in
         guard request.url?.absoluteString == "https://api.openai.com/v1/realtime/calls",
               request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only",
@@ -123,7 +125,11 @@ import FreefallCore
         switch json["type"]?.string {
         case "response.create":
             let response = json["response"]!
-            image = response["input"]?.array?.first?["content"]?.array?.last?["image_url"]?.string
+            image = response["input"]?.array?.last?["content"]?.array?.last?["image_url"]?.string
+            referencedAudio = response["input"]?.array?.first?["id"]?.string == "utt"
+            send(["type": "response.created", "response": ["id": "turn1", "metadata": response["metadata"]!]])
+            send(["type": "response.output_text.delta", "response_id": "old", "delta": "ignored"])
+            send(["type": "response.output_text.delta", "response_id": "turn1", "delta": "done"])
             func done(_ token: JSONValue, _ text: String) {
                 send(["type": "response.done", "response": [
                     "status": "completed", "metadata": ["turn": token],
@@ -140,7 +146,7 @@ import FreefallCore
         default: break
         }
     }
-    provider.transcript = { speech = $0 }
+    provider.preview = { previews.append($0) }
     provider.connect(ready: { ready = true }, failed: { failure = $0 })
     for _ in 0..<200 {
         if ready || failure != nil { break }
@@ -150,14 +156,18 @@ import FreefallCore
     try #require(ready && gotRequest && failure == nil)
     let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 10, heightPt: 10, scale: 1)
     let frame = CapturedFrame(jpeg: Data([1, 2]), seq: 1, ts: 0, width: 10, height: 10, display: display)
-    provider.submit(instructions: "test", context: "fixture", frame: frame) { answer = $0 }
+    provider.transcript = { [weak provider] text in
+        speech = text
+        provider?.submit(instructions: "test", context: text, frame: frame) { answer = $0 }
+    }
     provider.append(Data(repeating: 0, count: 4800))
     provider.commit()
     for _ in 0..<100 {
         if answer != nil && speech != nil { break }
         try await Task.sleep(nanoseconds: 20_000_000)
     }
-    #expect(gotAudio)
+    #expect(gotAudio && referencedAudio)
+    #expect(previews == ["done"])
     #expect(speech == "hello")
     #expect(image == "data:image/jpeg;base64,AQI=")
     #expect(answer == "done \"checked\"")

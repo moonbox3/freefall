@@ -387,6 +387,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?
+    public var modifier: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil) {
         self.cmd_id = cmdID
         self.line = line
@@ -401,6 +402,8 @@ public struct CommandProgress: Codable, Equatable, Sendable {
     public var phase: String
     public var frame_seq: UInt32
     public var characters: Int
+    public var target_x: Int?
+    public var target_y: Int?
 }
 
 public struct CommandsEvent: Codable, Equatable, Sendable {
@@ -451,6 +454,7 @@ public struct SayEvent: Codable, Equatable, Sendable { public var text: String }
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
     public var task_id: String
+    public var parent_task_id: String?
     public var state: String
     public var title: String
     public var notes: [String]?
@@ -463,6 +467,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        parent_task_id = try c.decodeIfPresent(String.self, forKey: .parent_task_id)
         // Task ids may arrive as numbers (the Python task store uses ints).
         if let s = try? c.decode(String.self, forKey: .task_id) {
             task_id = s
@@ -490,6 +495,10 @@ public struct ClockReport: Codable, Equatable, Sendable {
     public var disp: Double?
     public var app: Double?
     public var fb: Double?
+    public var first_action_ms: Double?
+    public var speech_to_action_ms: Double?
+    public var verified_ms: Double?
+    public var preview_ms: Double?
 }
 
 public struct ErrorEvent: Codable, Equatable, Sendable {

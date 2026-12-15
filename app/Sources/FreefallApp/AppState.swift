@@ -16,6 +16,7 @@ struct Step: Identifiable, Codable, Equatable {
     var ok = true
     var via = ""
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
+    var first_action_ms: Double?, speech_to_action_ms: Double?, verified_ms: Double?, preview_ms: Double?
     var waitedMs: Double?  // confirmation wait inside Act
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
 }
@@ -30,13 +31,8 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var notes: [String] = []
     var steps: [Step] = []
     var recoveryScope: String?
-    var receipts: String {
-        steps.suffix(12).map { step in
-            let verb = CommandParser.parse(step.line)?.command?.verb ?? "action"
-            let outcome = step.status == .waiting ? "unknown" : (step.ok ? "acknowledged" : "failed")
-            return verb + " " + outcome
-        }.joined(separator: ", ")
-    }
+    var checkpoint: TaskCheckpoint?
+    var receipts: String { journal.suffix(12).joined(separator: ", ") }
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
 }
@@ -69,7 +65,7 @@ final class AppState: ObservableObject {
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed"); overlay.model.setCursorSpeed(speed) } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
@@ -141,20 +137,34 @@ final class AppState: ObservableObject {
     let overlay = OverlayController()
     let brain = BrainProcess()
     var pendingText: [String] = []
-    private var connectedScope: String?
+    @Published var recordingNotice = ""
+    let recordings = TaskRecordings()
+    var historyWritable = true
+    var selectedWork: String?
+    var pendingWork: (id: String, expectedTitle: String)?
+    var recentPicture: Data?
+    var connectedScope: String?
     private var connectedModel: [String] = []
-    private var recoveryScope: String {
-        let scope = connectedModel + [brainURL, providerSpec, effectiveMode.rawValue, captureMode.rawValue,
-                     captureMode == .app ? privateApp : ""]
-        return Data(SHA256.hash(data: (try? JSONEncoder().encode(scope)) ?? Data())).base64EncodedString()
+    private var scopeSettings: [String] {
+        [brainURL, providerSpec, effectiveMode.rawValue, captureMode.rawValue, captureMode == .app ? privateApp : ""]
     }
+    private func scopeDigest(_ settings: [String]) -> String {
+        // Preserve the digest format of pre-checkpoint history.
+        Data(SHA256.hash(data: (try? JSONEncoder().encode(connectedModel + settings)) ?? Data())).base64EncodedString()
+    }
+    var recoveryScope: String { scopeDigest(scopeSettings) }
 
     func interruptHistory() {
+        recordings.stop()
+        recordingNotice = ""
+        pendingWork = nil
+        recentPicture = nil
         for i in tasks.indices where tasks[i].state == "active" {
+            tasks[i].changed()
             tasks[i].state = "interrupted"
             tasks[i].ended = Date()
         }
-        HistoryStore.save(tasks)
+        persistHistory()
     }
     var forcedMode: InputMode?
     var session: ClientSession?
@@ -186,7 +196,8 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        do { tasks = try HistoryStore.load() }
+        catch { historyWritable = false }
         if current != nil { interruptHistory() }
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
@@ -277,7 +288,7 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+        recordingNotice + Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                                 active: isSharingNow)
     }
 
@@ -316,6 +327,10 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        recordings.stop()
+        recordingNotice = ""
+        pendingWork = nil
+        recentPicture = nil
         let attempt = UUID()
         connectionAttempt = attempt
         if current != nil { interruptHistory() }
@@ -419,11 +434,15 @@ final class AppState: ObservableObject {
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        overlay.model.setCursorSpeed(speed)
+        let boundSettings = scopeSettings
         let s = ClientSession(config: cfg, overlay: overlay)
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.connectedModel = [created.provider ?? "", created.decider ?? ""]
-            self.connectedScope = self.recoveryScope
+            let boundScope = self.scopeDigest(boundSettings)
+            if self.connectedScope != boundScope { self.selectedWork = nil }
+            self.connectedScope = boundScope
             self.status = .connected
             let queued = self.pendingText
             self.pendingText.removeAll()
@@ -449,12 +468,23 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s, let id = s.sessionID else { return }
             var local = t
             local.task_id = id + "/" + t.task_id
+            local.parent_task_id = s.connection.url.scheme == "native" ? t.parent_task_id.map { id + "/" + $0 } : nil
             self.taskUpdated(local)
+        }
+        s.events.frame = { [weak self, weak s] f in
+            guard let self, self.session === s else { return }
+            self.recentPicture = f.jpeg.isEmpty ? nil : f.jpeg
+            self.recordings.append(f)
+        }
+        s.events.error = { [weak self, weak s] _ in
+            guard let self, self.session === s else { return }
+            self.pendingWork = nil
         }
         s.events.commandStarted = { [weak self, weak s] c in
             guard let self, self.session === s, let i = self.tasks.firstIndex(where: { $0.state == "active" }) else { return }
-            self.tasks[i].steps.append(Step(id: c.cmd_id, line: "", text: "Awaiting result", status: .waiting, ok: false))
-            HistoryStore.save(self.tasks)
+            self.tasks[i].changed()
+            self.tasks[i].steps.append(Step(id: c.cmd_id, line: c.line, text: "Awaiting result", status: .waiting, ok: false))
+            self.persistHistory()
         }
         s.events.commandDone = { [weak self, weak s] c, out in
             guard let self, self.session === s else { return }
@@ -471,31 +501,23 @@ final class AppState: ObservableObject {
     }
 
     func submit(_ text: String, to session: ClientSession) {
-        let steer = text.hasPrefix("/steer ")
-        guard steer || text == "/resume" else { session.sendText(text); return }
-        guard session.supportsContinuations, connectedScope == recoveryScope else {
-            overlay.model.showError("Reconnect to a compatible brain before continuing.")
+        if !handleWorkCommand(text, session: session) { session.sendText(text) }
+    }
+
+    /// History can include model-supplied titles. They must never run a local
+    /// slash command, open a file picker, or change recording state on replay.
+    func replay(_ title: String) {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") else {
+            overlay.model.showError("Type this request manually")
             return
         }
-        if steer {
-            guard let task = current, let id = task.id.split(separator: "/").last else {
-                overlay.model.showError("No running task to steer.")
-                return
-            }
-            session.continueTask(text: String(text.dropFirst(7)), receipts: task.receipts, steering: String(id))
-        } else {
-            guard current == nil, let task = tasks.first(where: { $0.recoveryScope == connectedScope }),
-                  task.state == "interrupted" else {
-                overlay.model.showError("No interrupted task for these settings.")
-                return
-            }
-            session.continueTask(text: task.title, receipts: task.receipts, steering: nil)
-        }
+        ask(title)
     }
 
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if handleRecordingCommand(t) { draft = ""; return }
         if let session, status == .connected, disclosureAccepted {
             submit(t, to: session)
         } else {
@@ -556,6 +578,9 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        recordings.stop()
+        recordingNotice = ""
+        pendingWork = nil
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
     }
@@ -579,6 +604,7 @@ final class AppState: ObservableObject {
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self, self.live else { return }
+            self.recordings.appendMicrophone(c)
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
@@ -618,6 +644,7 @@ final class AppState: ObservableObject {
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
+            self.recordings.appendMicrophone(c)
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
@@ -641,37 +668,55 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        recordings.update(task: t.task_id, state: t.state)
         if let i = tasks.firstIndex(where: { $0.id == t.task_id }) {
+            tasks[i].changed()
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? Date() }
+            if t.state == "done" && selectedWork == tasks[i].shortID { selectedWork = nil }
         } else {
-            tasks.insert(TaskRecord(id: t.task_id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? [], recoveryScope: connectedScope), at: 0)
+            var row = TaskRecord(id: t.task_id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue,
+                                 notes: t.notes ?? [], recoveryScope: connectedScope, checkpoint: TaskCheckpoint())
+            if t.state == "active" {
+                let requested = pendingWork.flatMap { $0.expectedTitle == t.title ? $0.id : nil }
+                pendingWork = nil
+                if let parent = t.parent_task_id ?? requested,
+                   TaskSelection.inherit(parent: parent, into: &row, history: &tasks) {
+                    selectedWork = row.shortID
+                }
+            }
+            tasks.insert(row, at: 0)
         }
-        HistoryStore.save(tasks)
+        persistHistory()
         demoProgress(t)
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
         guard let i = tasks.firstIndex(where: { $0.state == "active" }) else { return }
+        tasks[i].changed()
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         if let j = tasks[i].steps.firstIndex(where: { $0.id == c.cmd_id }) { tasks[i].steps[j] = s } else { tasks[i].steps.append(s) }
-        HistoryStore.save(tasks)
+        persistHistory()
     }
 
     func clock(_ c: ClockReport) {
         guard let sessionID = session?.sessionID else { return }
         for i in tasks.indices where tasks[i].id.hasPrefix(sessionID + "/") {
             if let j = tasks[i].steps.firstIndex(where: { $0.id == c.cmd_id }) {
+                tasks[i].steps[j].first_action_ms = c.first_action_ms
+                tasks[i].steps[j].speech_to_action_ms = c.speech_to_action_ms
+                tasks[i].steps[j].verified_ms = c.verified_ms
+                tasks[i].steps[j].preview_ms = c.preview_ms
                 tasks[i].steps[j].see = c.obs
                 tasks[i].steps[j].send = c.net
-                tasks[i].steps[j].think = c.inf
+                tasks[i].steps[j].think = c.inf ?? c.line
                 tasks[i].steps[j].act = c.disp
                 tasks[i].steps[j].app = c.app
                 tasks[i].steps[j].check = c.fb
-                HistoryStore.save(tasks)
+                persistHistory()
                 return
             }
         }
@@ -705,21 +750,6 @@ extension Step {
         case .clearInk: return "Cleared the drawings"
         default: return line
         }
-    }
-}
-
-enum HistoryStore {
-    static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("history.json")
-    }
-    static func load() -> [TaskRecord] {
-        guard let d = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
-    }
-    static func save(_ t: [TaskRecord]) {
-        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
     }
 }
 

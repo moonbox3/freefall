@@ -11,6 +11,21 @@ public struct Flight: Equatable, Sendable {
     public var duration: Double
     public var startTime: Double
 
+    public enum Pace: String, Sendable { case quick, calm, instant }
+
+    /// Dispatch paced by actual travel, never a fixed delay after arrival.
+    /// Nearby targets and reduced motion have no artificial flight time.
+    public static func approach(from start: CGPoint, to target: CGPoint, at time: Double,
+                                pace: Pace, reduced: Bool) -> Flight? {
+        let distance = hypot(target.x - start.x, target.y - start.y)
+        guard !reduced, pace != .instant, distance > 4 else { return nil }
+        var plan = plan(from: start, to: target, at: time)
+        if pace == .quick {
+            plan.duration = min(0.34, max(0.08, distance / 3200))
+        }
+        return plan
+    }
+
     public static func plan(from s: CGPoint, to t: CGPoint, at time: Double) -> Flight {
         let dx = t.x - s.x, dy = t.y - s.y
         let d = max(0.001, hypot(dx, dy))

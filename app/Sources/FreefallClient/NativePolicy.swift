@@ -16,6 +16,12 @@ enum NativePolicy {
                 .replacingOccurrences(of: #"\\(?=[A-Za-z0-9])"#, with: "", options: .regularExpression)
             let denied = #"(?i)rm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|(?:curl|wget)[^|]*\|\s*(?:ba|z)?sh|diskutil\s+erase|csrutil\s+disable"#
             if normalized.range(of: denied, options: .regularExpression) != nil { return .deny }
+        case .open(let name):
+            // Native opening is limited to approved application names.
+            guard !name.contains("/"), !name.contains(":"), !name.contains("~"),
+                  OpenTarget.folders[name.lowercased()] == nil else { return .deny }
+            if mode == .dryRun { return .allow }
+            return confirmations ? .confirm : .deny
         case .click, .double, .drag, .scroll, .press, .move:
             break
         default:

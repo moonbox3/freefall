@@ -167,7 +167,7 @@ public final class Executor {
 
     // MARK: - Execute
 
-    public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+    public func execute(_ cmd: Command, mapping: Mapping?, modifier: String? = nil) -> ExecOutcome {
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
             return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none")
@@ -177,9 +177,18 @@ public final class Executor {
         }
         if case .open(let name) = cmd { return open(name) }
         var planHeld = held
-        let planned: [OSEvent]
+        var planned: [OSEvent]
         do {
             planned = try EventPlanner.plan(cmd, mapping: mapping, held: &planHeld)
+            if let modifier {
+                guard ["click", "drag"].contains(cmd.verb), Keys.isModifier(modifier) else {
+                    return ExecOutcome(ok: false, error: "bad_command", via: "none")
+                }
+                // A modifier belongs to this gesture only. No key-down event
+                // can survive cancellation or leak into a later command.
+                let mask = Keys.flags(for: [modifier])
+                for i in planned.indices where planned[i].kind != .sleep { planned[i].flags |= mask }
+            }
         } catch {
             return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none")
         }
@@ -273,7 +282,7 @@ public final class Executor {
         let app = AXNode.application(pid: pid)
 
         // AX first.
-        switch preferAX ? cmd : .wait(ms: 0) {
+        switch preferAX && !planned.contains(where: { $0.kind == .mouseDown && $0.flags != 0 }) ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }

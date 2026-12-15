@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var labelObserver: Any?
     var indicatorObserver: Any?
     var listeningObserver: Any?
+    var recordingNoticeObserver: Any?
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -72,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp).sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshIndicator() }
         }
+        recordingNoticeObserver = state.$recordingNotice.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshIndicator() } }
         listeningObserver = state.$listening.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshIndicator() } }
         state.showDisclosure = { [weak self] in
             guard let self, self.windows["onboarding"]?.isVisible != true else { return }
@@ -85,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        state.recordings.shutdown()
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
     }

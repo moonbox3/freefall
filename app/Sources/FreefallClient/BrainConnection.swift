@@ -50,6 +50,14 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
     public convenience init(url: URL) { self.init(url: url, model: nil, mode: .dryRun) }
 
+    var requestEvidence: ((UInt64) -> Void)? {
+        didSet { local?.requestEvidence = requestEvidence }
+    }
+
+    func switchDisplay(to id: UInt32) -> Bool {
+        local?.switchDisplay(to: id) ?? false
+    }
+
     func observeLocal(_ frame: CapturedFrame) -> Bool {
         guard let local else { return false }
         local.observe(frame)

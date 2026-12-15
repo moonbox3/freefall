@@ -140,22 +140,30 @@ flowchart LR
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
 - **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
 
-### Redirect or resume a task on Mac
+### Control an active native session
 
-In the Freefall text field, enter `/steer leave the draft open` to stop the
-current plan and give the planner a new instruction for the same goal. Use
-`/resume` to continue the latest task interrupted by disconnection or app
-restart. Use the same brain, provider, mode and capture settings. Stop and
-completed tasks are not automatically resumed. These commands require the
-updated app and Python brain.
+- Say “actually, select the second result” or type `/steer select the second result`.
+  Ambiguous speech pauses work. A missing receipt requires review before
+  another action. Escape twice still stops input.
+- [Queue, memory and recovery](docs/native-tasks.md) — `/queue`, `/next`,
+  `/tasks`, `/note`, `/attach`, `/snapshot`, `/resume`, and `/resolve`.
+  Text context is scoped to your settings. Only explicit image commands
+  send a saved reference. Verify the active provider and account before reuse.
+- [Choose a display](app/Displays.md) — `/display preview` shows local
+  thumbnails. Select a display to continue from a fresh picture.
+- [Canvas and pointer](docs/native-canvas.md) — `/ink` draws and edits
+  marks. `/cursor` changes the virtual cursor or its pacing.
+- [Record locally](RECORDINGS.md) — `/record next` arms video for one task.
+  Audio requires a separate mic option. Recording is off by default.
+- [Measure performance](docs/parity/README.md) — clock definitions, offline
+  tests and a repeatable ten-scenario evaluation.
 
-Freefall waits for a new screen sample and asks the planner to check the
-current state before proceeding. The continuation sends the task title and
-up to 12 recent action verbs and outcomes. It does not send stored command
-arguments, screens or audio as recovery context. The title itself may contain
-your original input. An unknown outcome means the action could have happened.
-Check sensitive changes before continuing. A continuation starts a new plan
-and leaves the previous record in History.
+The planner watches for changes during generation. It can replace a stale
+request with a newer picture and reject outdated results. A streamed target
+marker is only a preview. Execution requires a completed validated command.
+Only known pre-input target rejections trigger bounded replanning. A
+negative verification, denied action or uncertain receipt never triggers
+blind repetition. Live services may charge for the extra inference calls.
 
 ## Command line
 
@@ -227,7 +235,7 @@ make app                             # .venv brain + app/build/Freefall.app, ad-
 make app-debug                       # same with a faster debug build
 ```
 
-When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
+When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. Keys are stored in the login Keychain. Freefall gives the local Python brain its keys at launch. Native planners authenticate directly with the selected provider. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
 To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
@@ -434,7 +442,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
 
-**Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
+**Where do my keys go?** The app keeps them in your login Keychain. Built-in planners authenticate directly with their selected provider. For Python, Freefall passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold ⌃Space or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 

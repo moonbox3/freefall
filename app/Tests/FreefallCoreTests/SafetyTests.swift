@@ -66,7 +66,9 @@ import Testing
         var h = FrameHistory(staleMs: 1500)
         h.record(seq: 1, ts: 0.0, changedRect: nil)
         h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 100, 100])
-        // young command: never stale
+        // Overlap matters immediately, even during the general age grace period.
+        #expect(h.isStale(seq: 1, now: 1.0, point: (20, 20)))
+        #expect(!h.isStale(seq: 1, now: 1.0, point: (900, 700)))
         #expect(!h.isStale(seq: 1, now: 1.0))
         // old, and the screen changed since: stale
         #expect(h.isStale(seq: 1, now: 2.0))

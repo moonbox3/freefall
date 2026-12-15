@@ -56,6 +56,13 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
+            if !model.board.state.marks.isEmpty {
+                InkLayer(inks: model.board.state.marks, origin: origin, time: pose.time,
+                         selection: model.board.state.selection, clip: model.board.clip)
+            }
+            if model.visible, let mark = model.proposalMark {
+                InkLayer(inks: [mark], origin: origin, time: pose.time)
+            }
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
             if !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in
@@ -67,7 +74,7 @@ struct OverlayRootView: View {
                 }
                 .allowsHitTesting(false)
             }
-            if let r = model.ripple {
+            if let r = model.ripple, !Theme.Motion.reduce {
                 let k = max(0, (pose.time - r.time) / 0.6)
                 Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
                     .frame(width: 26, height: 26)
@@ -77,12 +84,20 @@ struct OverlayRootView: View {
                     .allowsHitTesting(false)
             }
             if model.visible && onThisScreen {
-                BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
-                          burst: model.burstStart.map { pose.time - $0 })
-                    .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
-                    .allowsHitTesting(false)
+                if model.cursorStyle == .ring {
+                    Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
+                        .background(Circle().stroke(.white, lineWidth: 4))
+                        .frame(width: 18, height: 18)
+                        .position(tip)
+                        .allowsHitTesting(false)
+                } else {
+                    BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
+                              burst: model.burstStart.map { pose.time - $0 })
+                        .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                        .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                        .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
+                        .allowsHitTesting(false)
+                }
                 if let b = model.bubble {
                     let flip = center.x + 24 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
@@ -119,47 +134,85 @@ struct InkLayer: View {
     let origin: CGPoint
     let time: Double
 
+    var selection: Int?
+    var clip: [CGRect]?
+
     var body: some View {
+        let reduced = Theme.Motion.reduce
         Canvas { ctx, size in
-            for ink in inks {
+            for (index, ink) in inks.enumerated() {
                 var c = ctx
                 c.opacity = ink.opacity(at: time)
                 let r = ink.rect.offsetBy(dx: -origin.x, dy: -origin.y)
-                if let clip = ink.clip, ink.shape != "label" {
+                if let clip = clip ?? ink.clip, ink.shape != "label" {
                     var p = Path()
                     for w in clip { p.addRect(w.offsetBy(dx: -origin.x, dy: -origin.y)) }
                     c.clip(to: p)
                 }
+                let fraction = ink.visibleFraction(at: time, reduced: reduced)
+                func stroke(_ path: Path) {
+                    let segment = fraction < 1 ? path.trimmedPath(from: 0, to: fraction) : path
+                    let style = StrokeStyle(lineWidth: ink.lineWidth, lineCap: .round, lineJoin: .round)
+                    c.stroke(segment, with: .color(ink.color), style: style)
+                }
                 switch ink.shape {
-                case "circle":
-                    c.stroke(Path(ellipseIn: r), with: .color(ink.color), lineWidth: 3)
+                case "preview":
+                    let ring = Path(ellipseIn: r)
+                    c.stroke(ring, with: .color(Theme.Palette.stratos.opacity(0.8)), lineWidth: 3.5)
+                    c.stroke(ring, with: .color(.white), lineWidth: 2.5)
+                    c.stroke(ring, with: .color(ink.color), style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
+                case "circle", "ellipse":
+                    stroke(Path(ellipseIn: r))
+                case "line", "stroke":
+                    var path = Path()
+                    if ink.points.isEmpty {
+                        path.move(to: r.origin)
+                        path.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+                    } else {
+                        path.addLines(ink.points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) })
+                    }
+                    stroke(path)
+                case "box":
+                    stroke(Path(r))
+                case "fill":
+                    c.fill(Path(r), with: .color(ink.color.opacity(0.25 * fraction)))
+                    stroke(Path(r))
                 case "highlight":
                     let p = Path(roundedRect: r.insetBy(dx: -3, dy: -3), cornerRadius: 6)
                     c.fill(p, with: .color(ink.color.opacity(0.14)))
                     c.stroke(p, with: .color(ink.color), lineWidth: 2.5)
                 case "arrow":
-                    guard let e = ink.end else { continue }
-                    Self.arrow(&c, from: r.origin, to: CGPoint(x: e.x - origin.x, y: e.y - origin.y), color: ink.color)
+                    guard let e = ink.end ?? ink.points.last else { continue }
+                    let a = ink.points.first ?? ink.rect.origin
+                    let b = CGPoint(x: a.x + (e.x - a.x) * fraction, y: a.y + (e.y - a.y) * fraction)
+                    Self.arrow(&c, from: CGPoint(x: a.x - origin.x, y: a.y - origin.y),
+                               to: CGPoint(x: b.x - origin.x, y: b.y - origin.y), color: ink.color, width: ink.lineWidth)
                 case "label":
                     Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color)
                 case "text":
-                    c.draw(c.resolve(Text(ink.text ?? "").font(Theme.Typography.headline).foregroundColor(ink.color)),
-                           at: CGPoint(x: r.midX, y: r.midY))
+                    Self.label(&c, ink.text ?? "", near: r, size: size, color: Theme.Palette.stratos)
                 default:  // rect (inspect)
                     c.stroke(Path(roundedRect: r, cornerRadius: 6), with: .color(ink.color),
                              style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                }
+                if index == selection {
+                    let border = Path(roundedRect: r.insetBy(dx: -6, dy: -6), cornerRadius: 4)
+                    c.stroke(border, with: .color(.white), lineWidth: 2)
+                    c.stroke(border, with: .color(Theme.Palette.stratos), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
             }
         }
         .allowsHitTesting(false)
     }
 
-    static func arrow(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
-        let angle = atan2(b.y - a.y, b.x - a.x), head: CGFloat = 14
+    static func arrow(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color, width: CGFloat) {
+        let distance = hypot(b.x - a.x, b.y - a.y)
+        guard distance > 0 else { return }
+        let angle = atan2(b.y - a.y, b.x - a.x), head: CGFloat = min(distance, max(14, width * 2))
         var line = Path()
         line.move(to: a)
         line.addLine(to: CGPoint(x: b.x - cos(angle) * head * 0.6, y: b.y - sin(angle) * head * 0.6))
-        c.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        c.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
         var tip = Path()
         tip.move(to: b)
         tip.addLine(to: CGPoint(x: b.x - cos(angle - .pi / 7) * head, y: b.y - sin(angle - .pi / 7) * head))
@@ -170,13 +223,13 @@ struct InkLayer: View {
 
     /// A bubble below the target (above it near the bottom edge), kept on screen.
     static func label(_ c: inout GraphicsContext, _ text: String, near r: CGRect, size: CGSize, color: Color) {
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1).intersects(r.insetBy(dx: -1, dy: -1)) else { return }
         let t = c.resolve(Text(text).font(Theme.Typography.headline).foregroundColor(.white))
         let m = t.measure(in: CGSize(width: 280, height: 60))
         let w = m.width + 20, h = m.height + 10
         let below = r.maxY + 10 + h < size.height
         let x = min(max(8, r.midX - w / 2), size.width - w - 8)
-        let y = below ? r.maxY + 10 : r.minY - 10 - h
+        let y = min(max(8, below ? r.maxY + 10 : r.minY - 10 - h), size.height - h - 8)
         let box = CGRect(x: x, y: y, width: w, height: h)
         c.fill(Path(roundedRect: box, cornerRadius: h / 2), with: .color(color))
         c.draw(t, in: box.insetBy(dx: 10, dy: 5))

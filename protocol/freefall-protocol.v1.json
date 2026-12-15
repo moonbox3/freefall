@@ -298,6 +298,7 @@
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
+        "modifier": {"enum": ["shift", "cmd", "option", "control"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
@@ -312,6 +313,8 @@
         "cmd_id": {"type": "string"},
         "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295},
         "characters": {"type": "integer", "minimum": 0},
+        "target_x": {"type": "integer", "minimum": 0},
+        "target_y": {"type": "integer", "minimum": 0},
         "phase": {"enum": ["begin", "delta", "ready", "cancelled", "acknowledged", "failed", "unknown"]}
       },
       "examples": [{"cmd_id": "c_1", "phase": "ready", "frame_seq": 17, "characters": 0}]
@@ -343,7 +346,7 @@
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
       "type": "object", "required": ["shape", "params"], "additionalProperties": false,
       "properties": {
-        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear"]},
+        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "canvas"]},
         "params": {"type": "object"},
         "color": {"type": "string"},
         "ttl_ms": {"type": "integer", "minimum": 0}
@@ -361,6 +364,7 @@
       "type": "object", "required": ["task_id", "state", "title"], "additionalProperties": false,
       "properties": {
         "task_id": {"type": ["integer", "string"]},
+        "parent_task_id": {"type": "string"},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]}
@@ -375,7 +379,11 @@
         "cmd_id": {"type": "string"},
         "obs": {"type": ["number", "null"]}, "net": {"type": ["number", "null"]}, "inf": {"type": ["number", "null"]},
         "line": {"type": ["number", "null"]}, "disp": {"type": ["number", "null"]}, "app": {"type": ["number", "null"]},
-        "fb": {"type": ["number", "null"]}
+        "fb": {"type": ["number", "null"]},
+        "first_action_ms": {"type": ["number", "null"]},
+        "speech_to_action_ms": {"type": ["number", "null"]},
+        "verified_ms": {"type": ["number", "null"]},
+        "preview_ms": {"type": ["number", "null"]}
       },
       "examples": [{"cmd_id": "0001", "obs": 12.5, "net": 1.0, "inf": 300.0, "line": 20.0, "disp": 3.0, "app": null, "fb": null}]
     },

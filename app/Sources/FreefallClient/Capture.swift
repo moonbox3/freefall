@@ -37,6 +37,9 @@ public struct CapturedFrame: Sendable {
 
 public struct CaptureOptions: Sendable {
     var nativeVideo = false
+    // A manual choice is a binding, not a hint. Never fall back to a
+    // different screen or attach to a replacement target after selection.
+    var displayBinding: DisplayBinding?
     public var maxFPS: Double = 4
     public var actionFPS: Double = 15
     public var maxEdge: Int = 1280
@@ -76,6 +79,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// never sent to the brain.
     public var onLog: ((String) -> Void)?
     var stream: SCStream?
+    private(set) var excludesDisplayPicker = false
     let queue = DispatchQueue(label: "freefall.capture")
     private let producer = DispatchQueue(label: "freefall.capture.samples")
     private let pending = LatestSample<CMSampleBuffer>()
@@ -156,15 +160,21 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // With a target app, capture the display that holds its first
         // on-screen window (it may live on a secondary display).
         var displayID = options.displayID
-        if let app = targetApp, let w = content.windows.first(where: {
+        if options.displayBinding == nil, let app = targetApp, let w = content.windows.first(where: {
             $0.owningApplication?.processID == app.processID && $0.isOnScreen && $0.windowLayer == 0
         }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
             displayID = d.displayID
         }
-        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
             throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)
+        if let binding = options.displayBinding {
+            guard binding.matches(fullDisplay, uuid: Displays.identity(displayID), mode: options.mode,
+                                  owner: targetApp.flatMap { ProcessIdentity.of($0.processID) }) else {
+                throw Self.stoppedError
+            }
+        }
         display = fullDisplay
         let me = ProcessInfo.processInfo.processIdentifier
         let filter: SCContentFilter
@@ -174,6 +184,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // capture; a later owner of the same pid is never captured.
             guard let app = targetApp, let id = ProcessIdentity.of(app.processID) else { throw Self.stoppedError }
             filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
+            if let binding = options.displayBinding {
+                guard binding.owner == id, Self.appRegion(pid: id.pid, in: fullDisplay) != nil else {
+                    throw Self.stoppedError
+                }
+            }
+            excludesDisplayPicker = id.pid != me
             bound = id
             // Crop only here, to the process matched and bound above.
             if options.cropToTarget {
@@ -189,6 +205,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             } else {
                 let own = content.applications.filter { $0.processID == me }
                 filter = SCContentFilter(display: scDisplay, excludingApplications: own, exceptingWindows: [])
+                excludesDisplayPicker = !own.isEmpty
             }
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
@@ -311,7 +328,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// to a configuration other than the current one.
     func geometry(of pb: CVPixelBuffer, displayTime: UInt64?) -> DisplayGeometry? {
         if regionPending { return nil }
-        if let t = displayTime, t < regionSince { return nil }
+        if regionSince > 0, displayTime.map({ $0 >= regionSince }) != true { return nil }
         let (w, h) = Mapping.frameSize(widthPt: display.widthPt, heightPt: display.heightPt, scale: display.scale, maxEdge: options.maxEdge)
         guard CVPixelBufferGetWidth(pb) == w, CVPixelBufferGetHeight(pb) == h else { return nil }
         return display

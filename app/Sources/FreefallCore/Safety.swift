@@ -170,8 +170,7 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Stale-target check (PROTOCOL.md "Ordering and freshness"): drop a command
-/// whose frame is older than `staleMs` when the screen changed since.
+/// Target overlap invalidates immediately. Only untargeted age checks use staleMs.
 public struct FrameHistory: Sendable {
     public struct Entry: Equatable, Sendable {
         public var seq: UInt32
@@ -200,7 +199,7 @@ public struct FrameHistory: Sendable {
     /// touch a small box around it count.
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
         guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
-        guard (now - base.ts) * 1000 > staleMs else { return false }
+        if point == nil && (now - base.ts) * 1000 <= staleMs { return false }
         let later = entries.filter { $0.seq > seq }
         guard !later.isEmpty else { return false }
         guard let p = point else { return true }

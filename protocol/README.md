@@ -143,14 +143,18 @@ presses, typing, clicks, scrolling and dragging pass through a local policy
 before the existing executor. Confirmations default on for every effectful
 command because there is no native risk classifier. Unsafe shell text and
 unsupported commands are denied even with confirmations off. The native
-grammar excludes held keys, file opening and task operations from model
-output. The user can stop or redirect work. Late model responses, approvals
+grammar allows a single modifier around a click or drag. The modifier
+is applied as an event flag and cannot be left held. Named app opening
+requires review in acting modes and excludes paths. Unpaired holds, arbitrary
+file paths and task controls are never accepted from the model. The user can stop or redirect work. Late model responses, approvals
 and receipts cannot authorize another task.
 
 After input, a higher sequence and a capture timestamp strictly later than
 the receipt are required on the same display. An idle callback does not
 qualify. A completion claim triggers a separate check against the image.
-Only an affirmative result finishes an acting task. This is model-based
+If a newer changed sample arrives while verifying, the old reply is revoked
+and the newer observation is checked, with a bounded retry budget. Only an
+affirmative current result finishes an acting task. This is model-based
 verification, not proof of a remote side effect. A task can run for up to
 32 planning turns or three minutes. Stop, denial and timeout do not retry
 commands. Recovery reuses the Mac's scoped History receipts.
@@ -180,3 +184,26 @@ to OpenAI. See the [Realtime conversation guide](https://developers.openai.com/a
 The offline integration test uses two loopback peers, synthetic media, mocked
 provider events and a test-only offer handler. It does not prove OpenAI
 account availability, cloud inference quality or live desktop performance.
+
+### Native streaming and revisions
+
+Ollama streams NDJSON. Responses, Anthropic, Gemini and OpenRouter use
+server-sent events. The adapters also accept complete JSON. Tentative
+fragments never authorize input. Only a valid terminal result is parsed as
+a command. Optional target_x and target_y in command progress drive an
+inert overlay. Timing is described in [the measurement guide](../docs/parity/README.md).
+
+Native Realtime references a committed audio item when the transcript
+directly starts a request, then retires that reference. Speech detection
+can suspend unposted work before the correction transcript arrives.
+Steering sends a parent_task_id for the scoped successor. A typed native
+continuation can include up to 8 KiB of explicit context and one optional
+64 KiB historical JPEG. Only the current image supplies coordinates. The
+external v1 WebSocket keeps its original smaller receipt contract.
+
+Large visual changes can supersede an in-flight native planning request.
+The planner coalesces changes and limits replacements to two per action.
+It uses up to three stale-target or verification retries. The standard
+image APIs do not receive a continuous video track. Switching displays
+is user-directed, cancels unposted work and requires the selected display's
+fresh picture. Previous coordinates cannot be used after the switch.

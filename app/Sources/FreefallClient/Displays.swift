@@ -1,4 +1,5 @@
 import AppKit
+import ColorSync
 import CoreGraphics
 import FreefallCore
 
@@ -6,11 +7,20 @@ public enum Displays {
     /// Active displays in Quartz global points, main display first.
     public static func all() -> [DisplayGeometry] {
         var count: UInt32 = 0
-        CGGetActiveDisplayList(0, nil, &count)
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
         var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        CGGetActiveDisplayList(count, &ids, &count)
-        let main = CGMainDisplayID()
-        return ids.sorted { a, _ in a == main }.map(geometry(for:))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return orderedIDs(Array(ids.prefix(Int(count))), main: CGMainDisplayID()).map(geometry(for:))
+    }
+
+    static func orderedIDs(_ ids: [UInt32], main: UInt32) -> [UInt32] {
+        let unique = Set(ids).subtracting([0])
+        return (unique.contains(main) ? [main] : []) + unique.subtracting([main]).sorted()
+    }
+
+    static func identity(_ id: CGDirectDisplayID) -> String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String
     }
 
     public static func geometry(for id: CGDirectDisplayID) -> DisplayGeometry {

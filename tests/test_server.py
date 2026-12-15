@@ -248,7 +248,7 @@ def test_region_freshness():
     s.media(frame(18))
     assert not stale(cmd, old, s.ring.newest(), old.t + 2)
     s.media(frame(19, "red"))
-    assert not stale(cmd, old, s.ring.newest(), old.t + 1)
+    assert stale(cmd, old, s.ring.newest(), old.t + 1)
     assert stale(cmd, old, s.ring.newest(), old.t + 2)
     s.tasks.close()
 

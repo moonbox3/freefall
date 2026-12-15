@@ -123,7 +123,7 @@ enum Connect {
         s.events.task = { t in log("task \(t.task_id) \(t.state) \"\(t.title)\"") }
         s.events.error = { e in log("error \(e.code): \(e.message)") }
         s.events.clock = { c in
-            log("clock \(c.cmd_id) obs=\(fmt(c.obs)) net=\(fmt(c.net)) inf=\(fmt(c.inf)) disp=\(fmt(c.disp)) app=\(fmt(c.app)) fb=\(fmt(c.fb))")
+            log("clock \(c.cmd_id) obs=\(fmt(c.obs)) net=\(fmt(c.net)) inf=\(fmt(c.inf)) disp=\(fmt(c.disp)) app=\(fmt(c.app)) fb=\(fmt(c.fb)) preview=\(fmt(c.preview_ms)) first=\(fmt(c.first_action_ms)) voice=\(fmt(c.speech_to_action_ms)) verified=\(fmt(c.verified_ms))")
         }
         s.events.safety = { e, done in if done { log("safety \(e.cmd_id) \(e.outcome ?? "?")\(e.reason.map { ": \($0)" } ?? "")") } }
         s.events.frame = { f in

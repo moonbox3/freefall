@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import FreefallCore
 import QuartzCore
 import SwiftUI
 
@@ -79,6 +80,15 @@ public final class BuddyModel: ObservableObject {
         /// points); nil draws anywhere.
         public var clip: [CGRect]?
         public var fade: Double = 0.8
+        var points: [CGPoint] = []
+        var lineWidth: CGFloat = 3
+        var start: Double?
+
+        func visibleFraction(at time: Double, reduced: Bool) -> CGFloat {
+            guard !reduced, let start else { return 1 }
+            let duration = min(0.4, max(0.08, hypot(rect.width, rect.height) / 1400))
+            return min(1, max(0, (time - start) / duration))
+        }
 
         public func opacity(at t: Double) -> Double {
             guard fade > 0 else { return t < until ? 1 : 0 }
@@ -96,6 +106,80 @@ public final class BuddyModel: ObservableObject {
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
+    @Published var board = CanvasBoard()
+    @Published var cursorStyle: CursorStyle = .drop
+    var pace: Flight.Pace = .quick
+    enum CursorStyle: String { case ring, drop }
+
+    @Published private(set) var proposalMark: Ink?
+    private var proposal: (id: String, seq: UInt32, mapping: Mapping, expires: Double)?
+
+    /// The preview is inert. It never shares the companion's trajectory, the
+    /// landing callback, or the editable drawing history.
+    func commandPreview(_ event: CommandProgress, mapping: Mapping?, clip: [CGRect]?) {
+        if event.phase == "begin" {
+            clearCommandPreview()
+            guard let mapping else { return }
+            proposal = (event.cmd_id, event.frame_seq, mapping, Self.now + 3)
+        }
+        guard let proposal, proposal.id == event.cmd_id, proposal.seq == event.frame_seq else { return }
+        guard event.phase == "begin" || event.phase == "delta",
+              let mapping, mapping == proposal.mapping else { clearCommandPreview(); return }
+        guard let x = event.target_x, let y = event.target_y,
+              (0..<mapping.shotW).contains(x), (0..<mapping.shotH).contains(y) else {
+            if proposalMark != nil { proposalMark = nil }
+            return
+        }
+        let point = mapping.toGlobal(Double(x), Double(y))
+        let target = CGPoint(x: point.x, y: point.y)
+        guard clip?.contains(where: { $0.contains(target) }) != false else {
+            clearCommandPreview()
+            return
+        }
+        let rect = CGRect(origin: target, size: .zero).insetBy(dx: -12, dy: -12)
+        if proposalMark?.rect != rect || proposalMark?.clip != clip {
+            proposalMark = Ink(shape: "preview", rect: rect, color: Theme.Palette.sky, until: proposal.expires,
+                               clip: clip, fade: Theme.Duration.fast)
+        }
+    }
+
+    func clearCommandPreview() {
+        if proposalMark != nil { proposalMark = nil }
+        proposal = nil
+    }
+
+    var hasCanvas: Bool { board.active || !ink.isEmpty || proposal != nil }
+    func refreshCanvas(mapping: Mapping, clip: [CGRect]?) {
+        if let proposal, proposal.mapping != mapping || (proposalMark != nil && proposalMark?.clip != clip) {
+            clearCommandPreview()
+        }
+        if board.mapping != mapping || board.clip != clip {
+            if let old = board.mapping, old != mapping { ink.removeAll() }
+            board.refresh(mapping, clip)
+        }
+        for index in ink.indices where ink[index].clip != nil && ink[index].clip != clip {
+            ink[index].clip = clip
+        }
+    }
+
+    func resetCanvas() {
+        clearInk()
+        cancelFlight()
+    }
+
+    public func setCursorSpeed(_ speed: Double) {
+        pace = speed < 0.25 ? .calm : (speed >= 0.75 ? .instant : .quick)
+    }
+
+    func configureCursor(_ text: String) -> Bool {
+        let tokens = text.split(whereSeparator: { $0.isWhitespace })
+        guard tokens.count == 2 else { return false }
+        let value = String(tokens[1])
+        if let style = CursorStyle(rawValue: value) { cursorStyle = style }
+        else if let pace = Flight.Pace(rawValue: value) { self.pace = pace }
+        else { return false }
+        return true
+    }
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
@@ -109,7 +193,8 @@ public final class BuddyModel: ObservableObject {
     public var onConfirm: ((String, Bool) -> Void)?
 
     var flight: Flight?
-    var landing: [(Double, () -> Void)] = []
+    private var landing: (due: Double, action: () -> Void)?
+    private var flightCompletion: (() -> Void)?
     var velocity = CGPoint.zero
     var lastAdvance: Double = 0
     var lastStateChange: Double = 0
@@ -180,12 +265,14 @@ public final class BuddyModel: ObservableObject {
 
     public func draw(_ i: Ink) {
         ink.append(i)
-        if ink.count > 24 { ink.removeFirst(ink.count - 24) }
+        if ink.count > 64 { ink.removeFirst(ink.count - 64) }
     }
 
     /// `clear`, and Esc: every drawing goes at once.
     public func clearInk() {
         if !ink.isEmpty { ink.removeAll() }
+        clearCommandPreview()
+        board = CanvasBoard()
         holdUntil = nil
     }
 
@@ -200,24 +287,35 @@ public final class BuddyModel: ObservableObject {
         holdUntil = Self.now + hold + (flight?.duration ?? 0)
     }
 
-    /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
-    public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
-        let t = Self.now
+    /// A replacement or physical takeover revokes pending input callbacks.
+    /// Waiters on flyAndLand must still be resumed, even when interrupted.
+    public func cancelFlight() {
+        flight = nil
+        landing = nil
         holdUntil = nil
-        if Theme.Motion.reduce {
-            pose.tip = target
-            flight = nil
-            if let then { landing.append((t + 0.15, then)) }
-            return
-        }
-        flight = Flight.plan(from: pose.tip, to: target, at: t)
-        if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
+        velocity = .zero
+        ripple = nil
+        pose.tilt = 0
+        pose.scale = 1
+        pose.trail = []
+        let completion = flightCompletion
+        flightCompletion = nil
+        completion?()
     }
 
-    /// Async variant for the executor: returns once the Drop has landed.
-    public func flyAndLand(to target: CGPoint) async {
+    public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
+        let t = Self.now
+        cancelFlight()
+        let plan = Flight.approach(from: pose.tip, to: target, at: t, pace: pace, reduced: Theme.Motion.reduce)
+        if let plan { flight = plan } else { pose.tip = target }
+        if let then { landing = (t + (plan?.duration ?? 0), then) }
+    }
+
+    /// Returns when motion ends or is interrupted. Never dispatches an input.
+    @MainActor public func flyAndLand(to target: CGPoint) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
+            fly(to: target)
+            if flight == nil { c.resume() } else { flightCompletion = { c.resume() } }
         }
     }
 
@@ -258,12 +356,6 @@ public final class BuddyModel: ObservableObject {
             p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
             p.trail = []
         }
-        // landing callbacks
-        if !landing.isEmpty {
-            let due = landing.filter { $0.0 <= t }
-            landing.removeAll { $0.0 <= t }
-            due.forEach { $0.1() }
-        }
         // idle breathing 2 s after the last state change
         if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
@@ -279,11 +371,21 @@ public final class BuddyModel: ObservableObject {
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
+        if let proposal, proposal.expires <= t { clearCommandPreview() }
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
         pose = p
+        if flight == nil {
+            let completion = flightCompletion
+            flightCompletion = nil
+            completion?()
+            if let next = landing, next.due <= t {
+                landing = nil
+                next.action()
+            }
+        }
     }
 }
 
