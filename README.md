@@ -43,7 +43,7 @@ make doctor                   # what is missing, and how to fix it, in plain wor
 
 Run `make native` to build the Swift app and CLI with the Rust session engine
 and WebRTC. This build needs Swift 6 and Cargo (Rust 1.85 or later). It
-downloads a checksum-pinned WebRTC framework on the first run. The build
+downloads checksum-pinned WebRTC and transcribe.cpp frameworks on the first run. The build
 does not install Python, run a model or start capture. Run `make native-test`
 for the Rust, Swift and synthetic local WebRTC checks.
 
@@ -52,9 +52,9 @@ enter one of these addresses and press Return. Start in Dry-run.
 
 | Brain URL | Provider | Input |
 |---|---|---|
-| `native://planner` | Local (Ollama), OpenAI Responses, Anthropic, Gemini or OpenRouter | Typed request and screen images |
+| `native://planner` | Local (Ollama), OpenAI Responses, Anthropic, Gemini or OpenRouter | Text, optional local speech and screen images |
 | `native://openai` | OpenAI Realtime over WebRTC | Typed requests, push-to-talk or Live microphone, and screen images |
-| `native://ollama` | Local at 127.0.0.1 port 11434 | Typed request and screen images |
+| `native://ollama` | Local at 127.0.0.1 port 11434 | Text, optional local speech and screen images |
 
 The native planner runs in the Mac app without a Python process. It uses
 the selected provider's Keychain key with a fixed API endpoint. For Realtime
@@ -63,6 +63,48 @@ that field selects `gpt-realtime-2.1` for this endpoint. Realtime uses
 OpenAI API billing and does not use your ChatGPT plan. A connected Live
 microphone sends audio to OpenAI until you stop it. Use a downloaded
 Ollama vision model for on-device planning.
+
+### Local voice and direct controls
+
+Run `make voice-model` once for the optional 503 MiB
+[Cohere Transcribe 2.0 Nano Q8 model](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf).
+Restart the native build and use **⌃Space** or **Live** with `native://planner`
+or `native://ollama`. The decoder looks in `app/.native/models` beside the
+build tree. For a moved app, install with
+`app/scripts/voice-model.sh "$HOME/Library/Application Support/Freefall/Models"`.
+An explicit `FREEFALL_SPEECH_MODEL` file path overrides both locations.
+The model is separate from the app. Realtime keeps its own audio route.
+
+Transcription runs locally on these two endpoints. **The selected planner
+can still receive final text and screenshots** for unmatched tasks or visual
+verification. Choose Ollama to keep planning local too. Existing recording
+settings still apply. Live detects speech in 10 ms frames, starts decoding
+during a pause, and only commits a final utterance. Push-to-talk waits for
+release and rejects silence and recordings over 25 seconds. Partial speech
+can prepare a local Accessibility lookup. It cannot open apps, contact
+predicted sites, or dispatch an action.
+
+Try “Click the Search button”, “Point to the Save button” or “Type Hello”
+in a synthetic document with Accessibility enabled. Direct matching uses
+English and Spanish commands, unique labels and the current capture scope.
+It supports pressing controls, focusing fields, pointing and inserting
+text into a focused editable selection. Other tasks use the normal planner.
+Guide and Dry-run remain non-acting. Freefall rechecks the process, target
+and selection after confirmation. It checks focus, selection, checkbox state
+or exact text locally where possible. A successful press without local proof
+gets a fresh screenshot for verification only. Failure stops the task.
+
+`make bench-early` compares early and completed move/scroll commands on
+synthetic Ollama streams, using only the dry-run executor. It simulates
+confirmation disabled in both arms. The 0, 10 and 50 ms response tails are
+injected delays, so the result measures the dispatch window, not inference
+speed. Production continues to wait for complete model responses.
+
+The parser, voice detector and intent predictor adapt
+[Cloudglide](https://github.com/zqkra/cloudglide/tree/97b8dc0838dcf9b111ec3e71e0823beb988981f3).
+See [third-party notices](app/Resources/Notices).
+
+### Native CLI
 
 The native CLI defaults to Dry-run. For remote providers set the corresponding
 API key in the environment. Use a test document with no sensitive content.

@@ -460,12 +460,13 @@ public final class Executor {
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
     /// the element (the same path, and checks, as pixel commands).
-    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?) -> ExecOutcome {
+    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?, direct: Bool = false) -> ExecOutcome {
         func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        let owner = targetApp.flatMap { Apps.find($0) } ?? (direct && targetApp == nil ? Apps.frontmost : nil)
+        guard let pid = owner?.processIdentifier else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
@@ -496,6 +497,7 @@ public final class Executor {
         }
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
+            if direct { return fail("unverified_accessibility_action") }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
@@ -517,6 +519,12 @@ public final class Executor {
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
+            if direct {
+                guard !node.isSecure, let field = app.focused, CFEqual(node.element, field.element),
+                      node.isSettable(kAXSelectedTextAttribute) else { return fail("field_not_editable") }
+                guard node.set(kAXSelectedTextAttribute, text as CFString) else { return fail("unverified_accessibility_action") }
+                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, cursor: center)
+            }
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus,
                                       axInsert: { self.axType(text, app: app, planned: []) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })

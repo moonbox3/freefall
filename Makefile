@@ -5,6 +5,8 @@ CLI := $(PY) -m freefall.cli
 .PHONY: app app-debug brain-only open brain doctor demo test test-python test-swift clean help
 
 help:
+	@echo "make voice-model install the optional local transcription model"
+	@echo "make bench-early replay synthetic action streams in dry-run"
 	@echo "make native      build the Swift/Rust app and H.264 client without installing Python"
 	@echo "make native-test test the native session and local WebRTC connection"
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
@@ -20,7 +22,13 @@ help:
 app:
 	scripts/install.sh
 
-.PHONY: native native-test
+.PHONY: native native-test voice-model bench-early
+bench-early:
+	FREEFALL_BENCH_EARLY=1 app/scripts/test.sh --filter earlyActionReplay
+
+voice-model:
+	app/scripts/voice-model.sh
+
 native:
 	FREEFALL_RUST=1 FREEFALL_RTC=1 app/scripts/bundle.sh
 

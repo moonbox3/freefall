@@ -9,9 +9,9 @@ enum NativePolicy {
     static func decide(_ command: Command, mode: InputMode, confirmations: Bool) -> Decision {
         if mode == .guide && !command.isGuideSafe { return .deny }
         switch command {
-        case .say, .done, .wait, .pointAt, .circle, .arrow, .highlight, .clearInk:
+        case .say, .done, .wait, .pointElement, .pointAt, .circle, .arrow, .highlight, .clearInk:
             return .allow
-        case .type(let text):
+        case .type(let text), .typeElement(_, let text):
             let normalized = text.replacingOccurrences(of: #"\$\{IFS\}|\$IFS"#, with: " ", options: .regularExpression)
                 .replacingOccurrences(of: #"\\(?=[A-Za-z0-9])"#, with: "", options: .regularExpression)
             let denied = #"(?i)rm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|(?:curl|wget)[^|]*\|\s*(?:ba|z)?sh|diskutil\s+erase|csrutil\s+disable"#
@@ -22,7 +22,7 @@ enum NativePolicy {
                   OpenTarget.folders[name.lowercased()] == nil else { return .deny }
             if mode == .dryRun { return .allow }
             return confirmations ? .confirm : .deny
-        case .click, .double, .drag, .scroll, .press, .move:
+        case .click, .double, .drag, .scroll, .press, .move, .pressElement, .focusElement:
             break
         default:
             // No model-controlled held input, filesystem paths or task switching.

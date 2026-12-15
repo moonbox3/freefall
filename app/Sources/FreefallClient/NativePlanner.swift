@@ -7,7 +7,12 @@ final class NativePlanner {
     private let mode: InputMode
     private let confirmations: Bool
     private let provider: NativeProvider
-    private var voice: NativeVoice? { provider as? NativeVoice }
+    private let voice: NativeVoice?
+    var resolveDirect: ((String, CapturedFrame, @escaping (DirectResolution) -> Void) -> Void)?
+    var prepareIntent: ((String, CapturedFrame) -> Void)?
+    private var direct: DirectProposal?
+    private var triedDirect = false
+    private var verifyOnly = false
     private let sessionID = UUID().uuidString
     private var frame: CapturedFrame?
     private var evidence: CapturedFrame?
@@ -45,7 +50,8 @@ final class NativePlanner {
     private var live = false
     var event: ((Envelope) -> Void)?
 
-    init(provider: NativeProvider, mode: InputMode, confirmations: Bool = true) {
+    init(provider: NativeProvider, mode: InputMode, confirmations: Bool = true, speech: LocalSpeech? = nil) {
+        self.voice = (provider as? NativeVoice) ?? speech
         self.provider = provider
         self.mode = mode
         self.confirmations = confirmations
@@ -54,7 +60,10 @@ final class NativePlanner {
             self.emit(EventType.liveTranscript, ["role": "user", "text": .string(text), "final": true])
             self.spoken(text)
         }
-        (provider as? NativeSpeechActivity)?.speechBegan = { [weak self] in self?.speechBegan() }
+        speech?.prepareIntent = { [weak self] text in
+            if let frame = self?.frame { self?.prepareIntent?(text, frame) }
+        }
+        (voice as? NativeSpeechActivity)?.speechBegan = { [weak self] in self?.speechBegan() }
         voice?.voiceError = { [weak self] message in
             if self?.listeningForCorrection == true { self?.finish(message) }
             else { self?.error(message) }
@@ -86,7 +95,7 @@ final class NativePlanner {
             }
             if voiced {
                 speechStart = ProcessInfo.processInfo.systemUptime
-                if !live, voice != nil { speechBegan() }
+                if !live, voice != nil, !(voice is LocalSpeech) { speechBegan() }
             }
         }
         voice?.append(bytes)
@@ -146,6 +155,7 @@ final class NativePlanner {
 
     func switchDisplay(to id: UInt32) -> Bool {
         guard !posted else { return false }
+        direct = nil
         cancelTurn()
         if let waiting { progress(waiting, "cancelled") }
         waiting = nil
@@ -286,12 +296,24 @@ final class NativePlanner {
             progress(id, ok ? "acknowledged" : "failed")
             emit(EventType.clockReport, timing.receipt(id, acting: acting && ok))
             if !ok && acting && result["error"]?.string == "stale_target" {
+                if direct != nil { finish("Control changed. Please try again."); return }
                 recoverStale()
                 return
             }
             guard ok else { finish("Action failed. Check the screen before retrying."); return }
             retryCount = 0
             refreshes = 0
+            if let direct {
+                self.direct = nil
+                if !acting || direct.line.command?.isShow == true || result["observed"]?["local_proof"]?.string == "verified" {
+                    if let report = timing.verified() { emit(EventType.clockReport, report) }
+                    finish(nil)
+                    return
+                }
+                // A posted action without local proof can only be verified.
+                // No planning or retry is allowed on this path.
+                verifyOnly = true
+            }
             if acting {
                 guard let raw = result["observed"]?["completed_ticks"]?.string,
                       let ticks = UInt64(raw), ticks > 0 else { finish("Missing input receipt"); return }
@@ -307,23 +329,27 @@ final class NativePlanner {
         case EventType.liveStart: setLive(true)
         case EventType.liveStop: setLive(false)
         case EventType.inputAudioEnd:
-            if let voice { voice.commit() } else { error("Select OpenAI Realtime for voice.") }
+            if let voice { voice.commit() } else { error("Install local speech with make voice-model and restart the native app, or select OpenAI Realtime.") }
         default: break
         }
     }
 
     private func setLive(_ enabled: Bool) {
         guard let voice else {
-            emit(EventType.liveState, ["on": false, "error": "Select OpenAI Realtime for voice."])
+            emit(EventType.liveState, ["on": false, "error": "Install local speech with make voice-model and restart the native app, or select OpenAI Realtime."])
             return
         }
         if !enabled && listeningForCorrection { finish("Paused", notify: false) }
         live = enabled
         voice.listen(enabled)
-        emit(EventType.liveState, ["on": .bool(enabled), "provider": .string(provider.name)])
+        emit(EventType.liveState, ["on": .bool(enabled), "provider": .string(voice is LocalSpeech ? "Cohere (local)" : provider.name)])
     }
 
     private func begin(_ text: String, after ticks: UInt64? = nil, history: String = "", speech: Double? = nil, parent: String? = nil) {
+        direct = nil
+        modifier = nil
+        triedDirect = !history.isEmpty || ticks != nil
+        verifyOnly = false
         timing.begin(speech: speech)
         retryCount = 0
         refreshes = 0
@@ -365,6 +391,39 @@ final class NativePlanner {
                 context += "\nDisplay changed. Verify previous effects on the new display before continuing."
             }
             if let report = timing.observed() { emit(EventType.clockReport, report) }
+        }
+        if verifyOnly {
+            evidence = frame
+            basis = frame.seq
+            display = frame.display.id
+            after = nil
+            evidenceTimeout?.cancel()
+            verify("Action verified")
+            return
+        }
+        if !triedDirect, let resolveDirect {
+            triedDirect = true
+            let token = UUID()
+            turn = token
+            timing.sent(frame)
+            resolveDirect(title, frame) { [weak self] result in
+                guard let self, self.turn == token else { return }
+                self.turn = nil
+                switch result {
+                case .fallback: self.planIfReady()
+                case .decline(let message): self.finish(message)
+                case .proposal(let direct):
+                    guard self.latestChange <= frame.seq else { self.finish("Screen changed. Please try again."); return }
+                    self.direct = direct
+                    self.basis = frame.seq
+                    self.display = frame.display.id
+                    self.evidence = frame
+                    self.timing.ready()
+                    self.lines = [direct.line]
+                    self.dispatchNext()
+                }
+            }
+            return
         }
         guard turns < 32 else { finish("Reached the native turn limit"); return }
         turns += 1
@@ -429,7 +488,7 @@ final class NativePlanner {
             }
             guard !plan.isEmpty, plan.count <= (self.acting ? 1 : 64), parser.prose.isEmpty,
                   plan.allSatisfy({ line in
-                      guard let command = line.command else { return false }
+                      guard let command = line.command, command.element == nil else { return false }
                       return NativePolicy.decide(command, mode: self.mode, confirmations: self.confirmations) != .deny
                   }) else { self.finish("Rejected native plan"); return }
             self.lines = plan[...]
@@ -492,7 +551,7 @@ final class NativePlanner {
             let id = UUID().uuidString
             approval = id
             emit(EventType.labelUpdated, ["label": "Waiting for you"])
-            let summary = (modifier.map { $0 + " + " } ?? "") + next.raw
+            let summary = (modifier.map { $0 + " + " } ?? "") + next.raw + (direct.map { " · " + $0.description } ?? "")
             emit(EventType.confirmRequest, ["confirm_id": .string(id), "cmd_id": .string(key),
                                             "summary": .string(summary), "countdown_s": 10])
         } else { dispatchApproved() }
@@ -533,6 +592,7 @@ final class NativePlanner {
         guard let key = waiting, let next = proposed else { return }
         var wire = WireCommand(cmdID: key, line: next.raw, frameSeq: basis, mode: mode.rawValue)
         wire.modifier = modifier
+        wire.element = direct?.ref
         guard let payload = try? JSONValue.from(CommandsEvent(cmds: [wire])) else { finish("Encoding failed"); return }
         emit(EventType.labelUpdated, ["label": "Working"])
         emit(EventType.commands, payload)
@@ -541,6 +601,8 @@ final class NativePlanner {
     private func finish(_ failure: String?, notify: Bool = true) {
         guard let id = task else { return }
         task = nil
+        direct = nil
+        verifyOnly = false
         listeningForCorrection = false
         cancelTurn()
         verification = nil
@@ -562,6 +624,7 @@ final class NativePlanner {
     func close() {
         event = nil
         finish("Disconnected")
+        voice?.clearAudio()
         provider.close()
         frame = nil
     }

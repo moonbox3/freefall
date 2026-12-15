@@ -36,19 +36,20 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        let (name, found, _) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
-        guard let a, let m = mapping else { return (nil, []) }
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, includeValues: Bool = true)
+        -> (String?, [(AXNode, AXElementInfo)], Bool) {
+        guard let a, let m = mapping else { return (nil, [], false) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
         var stack = root.allWindows
         var seen = 0
-        while let n = stack.popLast(), seen < maxNodes, out.count < limit {
+        while seen < maxNodes, out.count < limit, let n = stack.popLast() {
             seen += 1
             let role = n.role
             if isSecure(role: role, subrole: n.subrole) { continue }  // and nothing under it
@@ -58,7 +59,7 @@ public enum AXSearch {
             {
                 let title = n.title, label = n.label, id = n.identifier
                 let placeholder = n.string("AXPlaceholderValue") ?? ""
-                let value = String((n.value ?? "").prefix(120))
+                let value = includeValues ? String((n.value ?? "").prefix(120)) : ""
                 if !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty) {
                     out.append((n, AXElementInfo(role: role, title: title.nilIfEmpty, label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
                                                  id: id.nilIfEmpty, value: value.nilIfEmpty,
@@ -68,7 +69,7 @@ public enum AXSearch {
             // Text fields and buttons rarely hold more actionable children.
             if !AXNode.textRoles.contains(role) { stack.append(contentsOf: n.children.reversed()) }
         }
-        return (a.localizedName, out)
+        return (a.localizedName, out, !stack.isEmpty)
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same

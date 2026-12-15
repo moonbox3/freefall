@@ -22,7 +22,7 @@ let library = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deleti
     .appendingPathComponent("clients/target/release/libfreefall_runtime.a").path
 var clientDependencies: [Target.Dependency] = ["FreefallCore"]
 if rust { clientDependencies.append("SessionFFI") }
-if rtc { clientDependencies.append("WebRTC") }
+if rtc { clientDependencies += ["WebRTC", "CTranscribe"] }
 
 let package = Package(
     name: "Freefall",
@@ -68,5 +68,6 @@ let package = Package(
 )
 
 if rtc {
+    package.targets.append(.binaryTarget(name: "CTranscribe", path: ".native/transcribe/TranscribeCpp.xcframework"))
     package.targets.append(.binaryTarget(name: "WebRTC", path: ".native/M158/WebRTC.xcframework"))
 }

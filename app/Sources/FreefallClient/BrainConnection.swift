@@ -28,7 +28,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 #endif
     }
 
-    private let local: NativePlanner?
+    let local: NativePlanner?
     init(url: URL, model: String?, mode: InputMode, confirmations: Bool = true, vendor: String? = nil,
          key: @escaping () -> String? = { nil }) {
         self.url = url
@@ -46,7 +46,8 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 #endif
         default: provider = nil
         }
-        local = provider.map { NativePlanner(provider: $0, mode: mode, confirmations: confirmations) }
+        local = provider.map { NativePlanner(provider: $0, mode: mode, confirmations: confirmations,
+                                             speech: $0 is NativeVoice ? nil : LocalSpeech.installed()) }
     }
     public convenience init(url: URL) { self.init(url: url, model: nil, mode: .dryRun) }
 
@@ -122,7 +123,21 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         receive()
     }
 
+    // Mic callbacks arrive on an audio thread, but the final chunk and
+    // release arrive on main. Drain in microphone order before committing.
+    private let audioLock = NSLock()
+    private var pendingAudio = Data()
+
+    private func drainAudio(discard: Bool = false) {
+        audioLock.lock()
+        let data = pendingAudio
+        pendingAudio = Data()
+        audioLock.unlock()
+        if !discard, !data.isEmpty { local?.audio(data) }
+    }
+
     public func close() {
+        drainAudio(discard: true)
         local?.close()
 #if FREEFALL_RTC
         rtc?.close()
@@ -133,7 +148,14 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func send(_ env: Envelope) {
-        if let local { local.receive(env); return }
+        if let local {
+            if env.type == EventType.inputAudioEnd { drainAudio() }
+            if [EventType.inputNack, EventType.liveStart, EventType.liveStop].contains(env.type) {
+                drainAudio(discard: true)
+            }
+            local.receive(env)
+            return
+        }
         guard let text = try? env.encoded() else { return }
         sentEvents += 1
 #if FREEFALL_RTC
@@ -145,10 +167,13 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func send(media: MediaFrame) {
-        if let local {
+        if local != nil {
             if media.kind == .pcm16 {
-                if Thread.isMainThread { local.audio(media.payload) }
-                else { DispatchQueue.main.async { [weak local] in local?.audio(media.payload) } }
+                audioLock.lock()
+                let schedule = pendingAudio.isEmpty
+                pendingAudio.append(media.payload)
+                audioLock.unlock()
+                if schedule { DispatchQueue.main.async { [weak self] in self?.drainAudio() } }
             }
             return
         }

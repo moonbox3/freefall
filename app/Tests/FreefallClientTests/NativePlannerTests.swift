@@ -212,3 +212,75 @@ private func sample(_ seq: UInt32, _ ticks: UInt64?) -> CapturedFrame {
     #expect(!events.contains { $0.type == EventType.commands || $0.data["state"]?.string == "done" })
     #expect(events.filter { $0.data["state"]?.string == "stopped" }.count == 2)
 }
+
+@Test func directMatchRejectsAmbiguityAndPreservesLiteralSelection() {
+    let button = AXElementInfo(role: "AXButton", title: "Search", x: 1, y: 1, w: 4, h: 4, n: 1)
+    let other = AXElementInfo(role: "AXButton", title: "Search", x: 6, y: 1, w: 4, h: 4, n: 2)
+    #expect(DirectMatch.candidates("search", hint: .button, in: [button, other]) == [1, 2])
+    #expect(DirectMatch.candidates("sea", hint: .any, in: [button]).isEmpty)
+    #expect(DirectMatch.candidates("search", hint: .checkbox, in: [button]).isEmpty)
+    #expect(DesktopRequest.parse("Click the search button.") == .click(target: "search", hint: .button))
+    #expect(DesktopRequest.requestedCheckState("uncheck the box Notifications") == false)
+    #expect(DesktopRequest.requestedCheckState("marca la casilla Noticias") == true)
+    #expect(DesktopRequest.requestedCheckState("click Notifications") == nil)
+    #expect(DesktopRequest.parse("type Hello  there!") == .typeText("Hello  there!"))
+    #expect(DesktopRequest.parse("escribe Hola") == .typeText("Hola"))
+    #expect(DesktopRequest.parse("type hello and press enter") == nil)
+    #expect(DirectMatch.replacement(before: "a🙂c", location: 1, length: 2, text: "XY") == "aXYc")
+    #expect(DirectMatch.replacement(before: "a🙂c", location: 2, length: 1, text: "X") == nil)
+    #expect(DirectMatch.provesTyping(before: "a", expected: "b", actual: "b"))
+    #expect(!DirectMatch.provesTyping(before: "a", expected: "b", actual: "aa"))
+    #expect(!DirectMatch.provesTyping(before: "a", expected: "a", actual: "a"))
+    #expect(NativePolicy.decide(.typeElement(n: 1, text: "sudo example"), mode: .drive, confirmations: false) == .deny)
+}
+
+@Test(arguments: [true, false])
+func directReceiptNeverReplaysAction(_ proven: Bool) throws {
+    let model = ScriptedNative()
+    let planner = NativePlanner(provider: model, mode: .drive)
+    defer { planner.close() }
+    var events: [Envelope] = []
+    planner.event = { events.append($0) }
+    let proposal = DirectProposal(line: try #require(CommandParser.parse("press #1")),
+                                  ref: .init(table: "direct-test", n: 1), description: "Search")
+    planner.resolveDirect = { _, _, reply in reply(.proposal(proposal)) }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "click Search"]))
+    let confirm = try #require(events.first { $0.type == EventType.confirmRequest }?.data["confirm_id"]?.string)
+    #expect(!events.contains { $0.type == EventType.commands })
+    planner.receive(Envelope(type: EventType.confirmReply, ts: 0, data: ["confirm_id": .string(confirm), "approved": true]))
+    let wire = try #require(events.first { $0.type == EventType.commands })
+    let cmd = try #require(try wire.payload(CommandsEvent.self).cmds.first)
+    #expect(cmd.element?.table == "direct-test" && model.frames.isEmpty)
+    planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
+        ["cmd_id": .string(cmd.cmd_id), "ok": true, "observed": [
+            "completed_ticks": "25", "local_proof": .string(proven ? "verified" : "")]]
+    ]]))
+    planner.observe(sample(2, 24))
+    #expect(model.frames.isEmpty)
+    planner.observe(sample(3, 26))
+    if !proven {
+        try #require(model.frames == [3])
+        model.callbacks[0]("click 10 15")
+    }
+    #expect(events.filter { $0.type == EventType.commands }.count == 1)
+    #expect(events.contains { $0.data["state"]?.string == "done" } == proven)
+    #expect(model.frames.count == (proven ? 0 : 1))
+}
+
+@Test func interruptedLookupCannotAuthorizeInput() throws {
+    let provider = ScriptedNative()
+    let planner = NativePlanner(provider: provider, mode: .drive, confirmations: false)
+    defer { planner.close() }
+    var events: [Envelope] = []
+    planner.event = { events.append($0) }
+    var pending: ((DirectResolution) -> Void)?
+    planner.resolveDirect = { _, _, reply in pending = reply }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "click Search"]))
+    let reply = try #require(pending)
+    planner.receive(Envelope(type: EventType.inputNack, ts: 0, data: ["scope": "escape"]))
+    reply(.proposal(DirectProposal(line: try #require(CommandParser.parse("press #1")),
+                                   ref: .init(table: "direct-test", n: 1), description: "Search")))
+    #expect(provider.frames.isEmpty && !events.contains { $0.type == EventType.commands })
+}

@@ -105,7 +105,10 @@ public final class ClientSession {
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
     private let simulation = Executor(mode: .dryRun)
-    private var generation = UUID()
+    var generation = UUID()
+    var preparedDirect: (seq: UInt32, epoch: UUID, text: String, proposal: DirectProposal, expires: Double)?
+    var directTargets: [String: DirectTarget] = [:]
+    private var directWork: Progress?
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
@@ -160,6 +163,10 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        connection.local?.resolveDirect = { [weak self] text, frame, reply in
+            self?.resolveDirect(text, frame: frame, reply: reply)
+        }
+        connection.local?.prepareIntent = { [weak self] text, frame in self?.prepareDirect(text, frame: frame) }
         KeyboardLayout.shared.warmUp()
         connection.requestEvidence = { [weak self] ticks in self?.capturer?.requestEvidence(after: ticks) }
         connection.onOpen = { [weak self] in self?.opened() }
@@ -275,7 +282,7 @@ public final class ClientSession {
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
-    private var captureEpoch = UUID()
+    var captureEpoch = UUID()
     private var lastFrameSequence: UInt32 = 0
     var appObservers: [NSObjectProtocol] = []
 
@@ -437,7 +444,9 @@ public final class ClientSession {
             overlay?.model.refreshCanvas(mapping: f.mapping, clip: inkClip(f.mapping))
         }
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+        // Native plans request a value-free AX lookup on demand. Only the
+        // remote brain consumes continuous ax.elements tables.
+        if connection.local == nil { refreshElements(seq: f.seq, mapping: f.mapping) }
     }
 
     // MARK: element tables (ax.elements)
@@ -811,6 +820,26 @@ public final class ClientSession {
     /// `press #N` and friends: resolve N in the table the brain named, then
     /// re-read and act on the executor's queue (never on the main thread).
     func runElement(_ cmd: WireCommand, _ command: Command, backend: Executor, ticket: UUID) {
+        if connection.url.scheme == "native", let ref = cmd.element, ref.n == command.element,
+           let direct = directTargets.removeValue(forKey: ref.table) {
+            guard !staleTarget(cmd, command), let seq = cmd.frame_seq, ledger.contains(seq),
+                  let m = frames[seq], m == latest else {
+                finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
+            let cancellation = Progress(totalUnitCount: 1)
+            directWork = cancellation
+            work.async { [weak self] in
+                let out = direct.execute(command, using: backend, mapping: m, cancellation: cancellation)
+                DispatchQueue.main.async {
+                    guard let self, self.generation == ticket else { return }
+                    self.directWork = nil
+                    if out.ok, command.isShow { self.show(command, mapping: m, outcome: out) }
+                    self.finish(cmd, out)
+                }
+            }
+            return
+        }
         guard let ref = cmd.element, ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
             // An unknown or dropped table: the brain replans on a newer one.
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
@@ -891,6 +920,10 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         ledger.cancel()
+        directWork?.cancel()
+        directWork = nil
+        directTargets.removeAll()
+        preparedDirect = nil
         overlay?.model.clearCommandPreview()
         if scope == .escape {
             voice.flush()

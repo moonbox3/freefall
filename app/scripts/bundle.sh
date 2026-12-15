@@ -29,16 +29,19 @@ make_app() {
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$BIN/$exe" "$app/Contents/MacOS/$name"
+  if [ "$name" = Freefall ]; then ditto Resources/Notices "$app/Contents/Resources/Notices"; fi
   if [ "$name" = Freefall ] && [ "${FREEFALL_RTC:-0}" = 1 ]; then
     frameworks="$app/Contents/Frameworks"
     mkdir -p "$frameworks"
-    ditto "$BIN/WebRTC.framework" "$frameworks/WebRTC.framework"
+    for framework in WebRTC CTranscribe; do
+      ditto "$BIN/$framework.framework" "$frameworks/$framework.framework"
+      if [ -n "$SIGN_ID" ]; then
+        codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$frameworks/$framework.framework"
+      else
+        codesign --force --sign - "$frameworks/$framework.framework"
+      fi
+    done
     cp .native/M158/WebRTC.xcframework/LICENSE "$app/Contents/Resources/WebRTC-LICENSE"
-    if [ -n "$SIGN_ID" ]; then
-      codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$frameworks/WebRTC.framework"
-    else
-      codesign --force --sign - "$frameworks/WebRTC.framework"
-    fi
     install_name_tool -add_rpath '@executable_path/../Frameworks' "$app/Contents/MacOS/$name"
   fi
   cp "$plist" "$app/Contents/Info.plist"

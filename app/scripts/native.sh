@@ -21,4 +21,17 @@ if [ "${FREEFALL_RTC:-0}" = 1 ]; then
         ditto -x -k "$archive" "$staging"
         mv "$staging" "$vendor/M158"
     fi
+
+    speech="$vendor/ff-transcribe-060.zip"
+    if [ ! -f "$speech" ]; then
+        curl -fsSL --proto '=https' --retry 2 -o "$speech.part" \
+          https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/TranscribeCpp.xcframework.zip
+        mv "$speech.part" "$speech"
+    fi
+    echo "f28118bb9223a5165319fff039af5ba0c8d645b55840ea9644c7d9ca88363ccd  $speech" | shasum -a 256 -c -
+    if [ ! -d "$vendor/transcribe" ]; then
+        staging=$(mktemp -d "$vendor/speech.XXXXXX")
+        ditto -x -k "$speech" "$staging"
+        mv "$staging" "$vendor/transcribe"
+    fi
 fi
