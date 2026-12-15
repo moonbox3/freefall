@@ -32,6 +32,15 @@ MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Sa
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 
 
+@pytest.fixture(autouse=True)
+def isolated_install_dirs(monkeypatch):
+    # The developer's system Codex must never stand in for the test executable.
+    candidates = chatgpt._candidate_dirs
+    monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [
+        folder for folder in candidates(home) if Path(folder).is_relative_to(home)
+    ])
+
+
 @pytest.fixture
 def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
