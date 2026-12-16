@@ -232,3 +232,107 @@ extension Probe: NativeSpeechActivity {}
         #expect(NativePolicy.decide(.open(target: "/tmp"), mode: .drive, confirmations: true) == .deny)
     }
 }
+
+@Suite struct VirtualCursorTests {
+    @MainActor @Test func transcriptNeverAppearsOnPointer() {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        var received = [String]()
+        session.events.liveTranscript = { received.append($0.text) }
+        session.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "fixture"]))
+        for role in ["user", "agent"] {
+            session.handle(Envelope(type: EventType.liveTranscript, ts: 0,
+                                    data: ["role": .string(role), "text": "private words", "final": true]))
+        }
+        #expect(received.count == 2)
+        #expect(overlay.model.bubble == nil && !overlay.model.showsCursor)
+    }
+
+    @MainActor @Test func spokenLandmarkReachesOverlayWithoutPermissionOrMouseEvents() async throws {
+        let overlay = OverlayController()
+        var config = SessionConfig()
+        config.mode = .background
+        config.captureEnabled = false
+        config.brainURL = try #require(URL(string: "native://planner"))
+        config.localModel = "fixture"
+        config.nativeVendor = "openai"
+        config.nativeKey = { Issue.record("Landmark used a provider"); return nil }
+        let session = ClientSession(config: config, overlay: overlay)
+        defer { session.close() }
+        var outcomes = [ExecOutcome]()
+        var states = [String]()
+        session.events.task = { states.append($0.state) }
+        session.events.commandDone = { _, out in outcomes.append(out) }
+        session.connection.onEvent = { [weak session] in session?.handle($0) }
+        session.connection.onOpen = { [weak session] in session?.opened() }
+        session.connection.connect()
+        session.sendFrame(image(1))
+        session.sendText("Move your virtual cursor to the top right corner.")
+        for _ in 0..<100 where !states.contains("done") { try await Task.sleep(for: .milliseconds(5)) }
+        overlay.model.advance(now: BuddyModel.now + 1)
+        #expect(states == ["active", "done"])
+        #expect(outcomes.count == 1 && outcomes.first?.via == "overlay")
+        #expect(overlay.model.pose.tip == CGPoint(x: 74.5, y: 25.5))
+        #expect(overlay.model.confirm == nil && session.executor.postedCount == 0)
+    }
+
+    @Test func voicePointCannotBecomeClick() throws {
+        for reply in ["click 10 15", "move 10 15", "point 10 15"] {
+            let model = Probe()
+            let planner = NativePlanner(provider: model, mode: .background)
+            defer { planner.close() }
+            planner.event = { model.events.append($0) }
+            planner.observe(image(1))
+            model.transcript?("Move your virtual cursor to Search")
+            let cb = try #require(model.callbacks.first)
+            cb(reply)
+            #expect(!model.events.contains { $0.type == EventType.confirmRequest })
+            let commands = model.events.filter { $0.type == EventType.commands }
+            if reply.hasPrefix("click") {
+                #expect(commands.isEmpty)
+            } else {
+                let id = try #require(commands.first?.data["cmds"]?.array?.first?["cmd_id"]?.string)
+                #expect(commands.first?.data["cmds"]?.array?.first?["line"]?.string == "point 10 15")
+                model.ack(planner, id)
+                #expect(model.state == "done")
+            }
+        }
+    }
+
+    @Test func voiceContinuationCancelsObsoleteResponse() throws {
+        let model = Probe()
+        let planner = NativePlanner(provider: model, mode: .background)
+        defer { planner.close() }
+        planner.event = { model.events.append($0) }
+        planner.receive(Envelope(type: EventType.liveStart, ts: 0))
+        planner.observe(image(1))
+        model.transcript?("Can you go to my app and figure out...")
+        model.speechBegan?()
+        model.transcript?("where the settings are?")
+        try #require(model.callbacks.count == 2)
+        model.callbacks[0]("click 12 14")
+        #expect(!model.events.contains { $0.type == EventType.confirmRequest })
+        model.callbacks[1]("point 10 20")
+        #expect(model.events.last?.type == EventType.commands)
+    }
+
+    @Test func approvalPreviewNeverPostsEvenAfterTimeout() throws {
+        let model = Probe(), planner = model.start()
+        defer { planner.close() }
+        model.callbacks[0]("click 10 15")
+        let event = try #require(model.events.last)
+        let request = try event.payload(ConfirmRequest.self)
+        let (seq, command, _) = try #require(planner.pendingTarget(request))
+        #expect(seq == 1 && command.point?.x == 10 && command.point?.y == 15)
+        let buddy = BuddyModel()
+        buddy.onConfirmExpired = { planner.expiredApproval($0) }
+        buddy.previewTarget(CGPoint(x: 10, y: 15))
+        buddy.requestConfirm(id: request.confirm_id, summary: request.summary, countdown: 10)
+        buddy.advance(now: BuddyModel.now + 1)
+        #expect(buddy.pose.tip == CGPoint(x: 10, y: 15) && buddy.ripple == nil)
+        #expect(buddy.confirm != nil && model.state == "active")
+        buddy.advance(now: BuddyModel.now + 11)
+        #expect(planner.pendingTarget(request) == nil && model.state == "stopped")
+        #expect(!model.events.contains { $0.type == EventType.commands })
+    }
+}

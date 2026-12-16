@@ -69,7 +69,7 @@ enum OverlayDemo {
 
         switch state {
         case "listening":
-            at(0.6) { m.setLabel("Listening"); m.transcript("search for Je") }
+            at(0.6) { m.setLabel("Listening") }
         case "thinking":
             at(0.6) { m.setLabel("Thinking"); m.say("search for Jev") }
         case "working":
@@ -88,7 +88,7 @@ enum OverlayDemo {
             at(0.2) { m.fly(to: button); card.query = "Jev" }
             at(1.3) { card.result = "Results for Jev"; m.set(state: .done); m.say("Found Jev. One result.") }
         default:  // the whole sequence
-            at(0.3) { m.setLabel("Listening"); m.transcript("search for Jev") }
+            at(0.3) { m.setLabel("Listening") }
             at(2.0) { m.setLabel("Thinking") }
             at(3.0) { m.setLabel("Working", detail: "Typing in Search"); m.fly(to: field) }
             at(4.4) { card.query = "Jev"; m.fly(to: button) }

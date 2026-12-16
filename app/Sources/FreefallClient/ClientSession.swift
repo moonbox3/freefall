@@ -206,6 +206,9 @@ public final class ClientSession {
         tap = t
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
+        if let planner = connection.local {
+            overlay?.model.onConfirmExpired = { [weak planner] id in planner?.expiredApproval(id) }
+        } else { overlay?.model.onConfirmExpired = nil }
         overlay?.model.onConfirm = { [weak self] id, ok in
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
@@ -626,7 +629,7 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                // Speech belongs to the session, never to the on-screen pointer.
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -639,7 +642,7 @@ public final class ClientSession {
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
-                overlay?.model.showError(e.message)
+                if live == nil { overlay?.model.showError(e.message) }
                 events.error(e)
             }
         default:
@@ -649,6 +652,19 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
+            if let (seq, command, ref) = connection.local?.pendingTarget(r),
+               ledger.contains(seq), let mapping = frames[seq], mapping == latest {
+                let target: CGPoint?
+                if let ref, let center = directTargets[ref.table]?.snapshot.center {
+                    target = CGPoint(x: center.x, y: center.y)
+                } else if let point = command.point {
+                    let p = mapping.toGlobal(Double(point.x), Double(point.y))
+                    target = CGPoint(x: p.x, y: p.y)
+                } else { target = nil }
+                if let target, inkClip(mapping)?.contains(where: { $0.contains(target) }) == true {
+                    o.model.previewTarget(target)
+                }
+            }
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
         } else {
             let ok = config.autoConfirm ?? false
@@ -672,7 +688,7 @@ public final class ClientSession {
 
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
-        overlay?.model.say(text)
+        if live == nil { overlay?.model.say(text) }
         if (live == nil || connection.url.scheme == "native"), !stopped { speaker?.speak(text) }
         events.say(text)
     }

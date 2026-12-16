@@ -53,6 +53,11 @@ The default OpenAI model is `gpt-5.4-mini`. Saved model names take precedence.
 
 Freefall’s orange virtual cursor appears for tasks and points, moves between
 agent targets, and hides at rest. It never follows the system pointer.
+Try “Move your virtual cursor to the top right corner” or “Point to the Search
+button”. Native cursor movement only draws on the overlay. When an action needs
+approval, Freefall can preview its target before sending input. The countdown
+expires without acting. Live transcripts stay off the pointer.
+
 Use Background to act without moving your mouse. Drive can still send real
 mouse input. Use `/cursor ring`, `/cursor drop` or `/cursor arrow` to change
 its appearance for the session.
@@ -74,7 +79,9 @@ OpenAI API billing and does not use your ChatGPT plan. A connected Live
 microphone sends audio to OpenAI until you stop it. Use a downloaded
 Ollama vision model for on-device planning.
 
-With `native://openai`, Freefall uses OpenAI Realtime for both voice input
+With `native://openai`, Freefall captures screen changes locally and sends
+JPEG images on planning and verification turns. It does not publish a video
+track to OpenAI. Freefall uses OpenAI Realtime for both voice input
 and visual planning. The session requests OpenAI `gpt-4o-mini-transcribe`
 transcripts and uses semantic turn detection to allow natural pauses.
 The action planner still controls authorization and confirmation. Spoken

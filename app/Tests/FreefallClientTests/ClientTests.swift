@@ -596,7 +596,7 @@ import Testing
     }
 
     @Test func bubbleTypesOnThenFades() {
-        let b = BuddyModel.Bubble(text: "Found Jev. One result.", style: .say, start: 10)
+        let b = BuddyModel.Bubble(text: "Found Jev. One result.", start: 10)
         #expect(b.visible(at: 0) == 0)
         #expect(b.visible(at: 9.98) == 0)
         #expect(b.visible(at: 10.1) < b.text.count)

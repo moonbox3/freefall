@@ -26,24 +26,19 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say }
         public var text: String
-        public var style: Style
         public var start: Double
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
         public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
             let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
-            guard style == .say else { return 1 }
             let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             let fadeStart = start + typed + 3 + 0.04 * words
@@ -189,8 +184,10 @@ public final class BuddyModel: ObservableObject {
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
+    var onConfirmExpired: ((String) -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
+    private var previewingTarget = false
     var flight: Flight?
     private var landing: (due: Double, action: () -> Void)?
     private var flightCompletion: (() -> Void)?
@@ -210,11 +207,7 @@ public final class BuddyModel: ObservableObject {
     var showsCursor: Bool {
         guard visible else { return false }
         if flight != nil || holdUntil != nil || bubble != nil || confirm != nil { return true }
-        switch state {
-        case .idle: return false
-        case .listening: return micLevel > 0.01 || pose.time - lastStateChange < 1.2
-        default: return true
-        }
+        return state == .error || state == .paused
     }
 
     func restorePositionIfNeeded(on displays: [CGRect]) {
@@ -252,8 +245,7 @@ public final class BuddyModel: ObservableObject {
 
     public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
-    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+    public func say(_ text: String) { bubble = Bubble(text: text, start: Self.now) }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
@@ -305,6 +297,7 @@ public final class BuddyModel: ObservableObject {
     /// Waiters on flyAndLand must still be resumed, even when interrupted.
     public func cancelFlight() {
         flight = nil
+        previewingTarget = false
         landing = nil
         holdUntil = nil
         ripple = nil
@@ -314,6 +307,12 @@ public final class BuddyModel: ObservableObject {
         let completion = flightCompletion
         flightCompletion = nil
         completion?()
+    }
+
+    func previewTarget(_ target: CGPoint) {
+        guard landing == nil else { return }
+        fly(to: target)
+        previewingTarget = true
     }
 
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
@@ -358,7 +357,8 @@ public final class BuddyModel: ObservableObject {
                 p.trail = []
                 p.tilt = 0
                 p.scale = 1
-                clickRipple(at: f.end)
+                if !previewingTarget { clickRipple(at: f.end) }
+                previewingTarget = false
             }
         }
         // idle breathing 2 s after the last state change
@@ -375,7 +375,13 @@ public final class BuddyModel: ObservableObject {
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
+        if let c = confirm, c.remaining(at: t) <= 0 {
+            if let onConfirmExpired {
+                confirm = nil
+                set(state: .idle)
+                onConfirmExpired(c.id)
+            } else { answerConfirm(false) }
+        }
         if let proposal, proposal.expires <= t { clearCommandPreview() }
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil }

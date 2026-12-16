@@ -153,6 +153,7 @@ final class AppState: ObservableObject {
     }
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var voiceFeedback: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
@@ -500,8 +501,20 @@ final class AppState: ObservableObject {
             }
             if !l.on && self.live { self.endLive(notify: false) }
         }
-        s.events.say = { [weak self] text in self?.demoSaid = text }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.say = { [weak self, weak s] text in
+            guard let self, self.session === s else { return }
+            self.demoSaid = text
+            if self.live { self.voiceFeedback = text }
+        }
+        s.events.liveTranscript = { [weak self, weak s] transcript in
+            guard let self, self.session === s, self.live else { return }
+            self.voiceFeedback = transcript.role == "agent" ? transcript.text : nil
+        }
+        s.events.label = { [weak self, weak s] l in
+            guard let self, self.session === s else { return }
+            let next = BuddyState(label: l.label)
+            self.label = next == .listening && !self.live && !self.listening ? .idle : next
+        }
         s.events.task = { [weak self, weak s] t in
             guard let self, let s, self.session === s, let id = s.sessionID else { return }
             var local = t
@@ -514,9 +527,10 @@ final class AppState: ObservableObject {
             self.recentPicture = f.jpeg.isEmpty ? nil : f.jpeg
             self.recordings.append(f)
         }
-        s.events.error = { [weak self, weak s] _ in
+        s.events.error = { [weak self, weak s] error in
             guard let self, self.session === s else { return }
             self.pendingWork = nil
+            if self.live { self.voiceFeedback = error.message }
         }
         s.events.commandStarted = { [weak self, weak s] c in
             guard let self, self.session === s, let i = self.tasks.firstIndex(where: { $0.state == "active" }) else { return }
@@ -693,6 +707,7 @@ final class AppState: ObservableObject {
             return
         }
         live = true
+        if label == .idle { label = .listening }
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
@@ -701,7 +716,9 @@ final class AppState: ObservableObject {
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        if label == .listening { label = .idle }
         liveDetail = nil
+        voiceFeedback = nil
         mic.stop()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)

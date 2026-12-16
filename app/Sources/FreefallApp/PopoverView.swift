@@ -173,6 +173,10 @@ struct PopoverView: View {
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
+            if state.live, let feedback = state.voiceFeedback {
+                Text(feedback).font(T.callout).foregroundStyle(P.ink).lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if state.mode == .dryRun && !state.live {
                 HStack(spacing: 12) {
                     Button("Test cursor") { state.runInstantDemo() }
@@ -225,6 +229,19 @@ struct PopoverView: View {
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
+                    if let confirmation = state.overlay.model.confirm {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(confirmation.summary).font(T.callout).lineLimit(2)
+                            HStack {
+                                Text("Expires in " + String(Int(confirmation.remaining(at: BuddyModel.now).rounded(.up))) + "s")
+                                    .font(T.caption).foregroundStyle(P.ink2)
+                                Spacer()
+                                Button("Cancel") { answer(confirmation.id, approved: false) }
+                                Button("Allow") { answer(confirmation.id, approved: true) }
+                            }
+                            .buttonStyle(SecondaryButton())
+                        }
+                    }
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
                         VStack(alignment: .leading, spacing: 0) {
@@ -240,6 +257,12 @@ struct PopoverView: View {
                 .animation(Theme.Motion.soft, value: t.steps)
             }
         }
+    }
+
+    private func answer(_ id: String, approved: Bool) {
+        let model = state.overlay.model
+        guard let current = model.confirm, current.id == id, current.remaining(at: BuddyModel.now) > 0 else { return }
+        model.answerConfirm(approved)
     }
 
     func stepRow(_ s: Step, time: Double) -> some View {
@@ -275,6 +298,10 @@ struct PopoverView: View {
                 }
                 .frame(height: 26)
                 .accessibilityElement(children: .combine)
+                if t.id == state.recent.first?.id, t.state == "stopped", let note = t.notes.last {
+                    Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

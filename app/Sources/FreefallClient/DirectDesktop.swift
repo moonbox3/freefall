@@ -209,7 +209,7 @@ extension ClientSession {
         }
         guard let intent = DesktopRequest.parse(text) else { reply(.fallback); return }
         switch intent {
-        case .click, .point(_, _, false), .typeText: break
+        case .click, .point, .typeText: break
         default: reply(.fallback); return
         }
         let target = config.targetApp
@@ -250,7 +250,7 @@ extension ClientSession {
         let line: String
         let label: String
         switch intent {
-        case .click(let name, let hint), .point(let name, let hint, false):
+        case .click(let name, let hint), .point(let name, let hint, _):
             let (entries, truncated) = ElementReader.table(of: app, mapping: frame.mapping, includeValues: false)
             let matches = DirectMatch.candidates(name, hint: hint, in: entries.map(\.info))
             guard !matches.isEmpty else { return fallback }
