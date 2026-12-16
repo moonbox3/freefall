@@ -176,6 +176,11 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        connection.local?.virtualCursor = { [weak self] mapping in
+            guard let self, let model = self.overlay?.model, model.visible,
+                  self.inkClip(mapping)?.contains(where: { $0.contains(model.pose.tip) }) == true else { return nil }
+            return mapping.toShot(model.pose.tip.x, model.pose.tip.y)
+        }
         connection.local?.resolveApplication = { [weak self] request, reply in
             self?.resolveApplication(request, reply: reply)
         }
@@ -595,13 +600,15 @@ public final class ClientSession {
             streamed = true
             switch p.phase {
             case "begin": guard ledger.begin(p.cmd_id, p.frame_seq) else { return }
+            case "delta":
+                guard ledger.delta(p.cmd_id, p.frame_seq) else { return }
             case "ready":
                 guard ledger.ready(p.cmd_id, p.frame_seq) else { return }
             case "cancelled", "unknown", "failed", "acknowledged":
-                ledger.end(p.cmd_id)
+                guard ledger.end(p.cmd_id, p.frame_seq) else { return }
                 if inFlight?.cmd_id == p.cmd_id { halt(nack: nil) }
                 queue.removeAll { $0.cmd_id == p.cmd_id }
-            default: break
+            default: return
             }
             overlay?.model.commandPreview(p, mapping: frames[p.frame_seq], clip: p.target_x == nil ? nil : inkClip(frames[p.frame_seq]))
             events.progress(p)
@@ -611,7 +618,12 @@ public final class ClientSession {
                 for var cmd in c.cmds {
                     if cmd.frame_seq == nil { cmd.frame_seq = c.frame_seq }
                     if streamed {
-                        guard let seq = cmd.frame_seq, ledger.consume(cmd.cmd_id, seq) else { continue }
+                        guard let seq = cmd.frame_seq, ledger.consume(cmd.cmd_id, seq) else {
+                            if inFlight?.cmd_id != cmd.cmd_id && !queue.contains(where: { $0.cmd_id == cmd.cmd_id }) {
+                                connection.local?.invalidBasis(cmd.cmd_id)
+                            }
+                            continue
+                        }
                     }
                     queue.append(cmd)
                 }
@@ -765,7 +777,10 @@ public final class ClientSession {
         case "clear":
             o.model.clearInk()
         case "point":
-            if let p = mark.point { o.model.point(to: p) }
+            if let p = mark.point {
+                let speed = inFlight.flatMap { connection.local?.motionSpeed(for: $0.cmd_id) }
+                o.model.point(to: p, speed: speed)
+            }
             if let label = mark.label, !label.isEmpty, let r = mark.rect {
                 o.model.draw(.init(shape: "label", rect: r, color: color, until: until, text: label))
             }

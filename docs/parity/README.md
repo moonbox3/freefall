@@ -1,5 +1,7 @@
 # Measuring desktop behavior
 
+See the [Skydive client investigation](skydive-client.md) for static evidence, implementation choices and measurement limits.
+
 Run `make native-test` for the complete Mac build with Rust and WebRTC. For
 a focused offline check, run `app/scripts/test.sh --filter Parity` and
 `app/scripts/test.sh --filter PlannerSafetyTests`. The scripted provider

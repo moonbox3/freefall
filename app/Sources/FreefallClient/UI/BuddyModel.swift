@@ -5,8 +5,8 @@ import QuartzCore
 import SwiftUI
 
 /// State of the companion and everything around it (label pill, bubble,
-/// confirmation pill, ink). Positions are Quartz global points. Advanced at
-/// 60 Hz by `OverlayController`; views read `pose` and the published fields.
+/// confirmation pill, ink). Positions are Quartz global points. Advanced on
+/// demand by `OverlayController`; views read `pose` and the published fields.
 public final class BuddyModel: ObservableObject {
     public struct Pose: Equatable {
         public var tip: CGPoint = .zero
@@ -115,6 +115,7 @@ public final class BuddyModel: ObservableObject {
         if event.phase == "begin" {
             clearCommandPreview()
             guard let mapping else { return }
+            objectWillChange.send()  // Even a proposal without a visible mark expires.
             proposal = (event.cmd_id, event.frame_seq, mapping, Self.now + 3)
         }
         guard let proposal, proposal.id == event.cmd_id, proposal.seq == event.frame_seq else { return }
@@ -223,7 +224,7 @@ public final class BuddyModel: ObservableObject {
     private var previewingTarget = false
     var flight: Flight?
     private var landing: (due: Double, action: () -> Void)?
-    private var flightCompletion: (() -> Void)?
+    private var flightCompletion: (id: UUID, resume: () -> Void)?
     var lastAdvance: Double = 0
     var lastStateChange: Double = 0
     var errorStart: Double?
@@ -323,9 +324,9 @@ public final class BuddyModel: ObservableObject {
 
     /// Guide: fly to a target and stay there for `hold` seconds. The user's
     /// real pointer never moves: only the overlay does.
-    public func point(to target: CGPoint, hold: Double = BuddyModel.guideInkSeconds) {
-        fly(to: target)
-        holdUntil = Self.now + hold + (flight?.duration ?? 0)
+    public func point(to target: CGPoint, hold: Double = BuddyModel.guideInkSeconds, speed: Double? = nil) {
+        if let speed, !speed.isFinite || speed < 1 { return }
+        startFlight(to: target, speed: speed, hold: hold, then: nil)
     }
 
     /// A replacement or physical takeover revokes pending input callbacks.
@@ -342,7 +343,7 @@ public final class BuddyModel: ObservableObject {
         pose.trail = []
         let completion = flightCompletion
         flightCompletion = nil
-        completion?()
+        completion?.resume()
     }
 
     func previewTarget(_ target: CGPoint) {
@@ -352,25 +353,70 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
+        startFlight(to: target, speed: nil, hold: 1.2, then: then)
+    }
+
+    private func startFlight(to target: CGPoint, speed: Double?, hold: Double, then: (() -> Void)?) {
         let t = Self.now
+        let previous = flight
         cancelFlight()
-        let plan = Flight.approach(from: pose.tip, to: target, at: t, pace: pace, reduced: Theme.Motion.reduce)
-        if let plan { flight = plan } else { pose.tip = target }
-        holdUntil = t + (plan?.duration ?? 0) + 1.2
-        if let then { landing = (t + (plan?.duration ?? 0), then) }
+        if let previous, !previous.finished(at: t) {
+            let width = Displays.containing(target)?.widthPt ?? Displays.main.widthPt
+            flight = previous.retarget(to: target, at: t, pace: pace, reduced: Theme.Motion.reduce,
+                                       speed: speed, displayWidth: width)
+        } else {
+            flight = Flight.approach(from: previous?.end ?? pose.tip, to: target, at: t,
+                                     pace: pace, reduced: Theme.Motion.reduce, speed: speed)
+        }
+        pose.tip = flight?.sample(at: t) ?? target
+        let due = flight.map { $0.startTime + $0.duration } ?? t
+        holdUntil = due + hold
+        if let then { landing = (due, then) }
     }
 
     /// Returns when motion ends or is interrupted. Never dispatches an input.
     @MainActor public func flyAndLand(to target: CGPoint) async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            fly(to: target)
-            if flight == nil { c.resume() } else { flightCompletion = { c.resume() } }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                fly(to: target)
+                if flight == nil { c.resume() } else { flightCompletion = (id, { c.resume() }) }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.flightCompletion?.id == id else { return }
+                self.cancelFlight()
+            }
         }
     }
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }
 
     // MARK: - Frame step
+
+    enum FrameDemand: Equatable {
+        case idle, animate, wake(at: Double)
+    }
+
+    /// A stationary Live arrow has no animation. The drop, moving ink,
+    /// countdown and actionable pills still need animation or pointer checks.
+    func frameDemand(at t: Double) -> FrameDemand {
+        if flight != nil || landing != nil || tour != nil || bubble != nil || confirm != nil ||
+            ripple != nil || burstStart != nil || board.state.selection != nil { return .animate }
+        if showsCursor && (cursorStyle == .drop || state == .working || state == .error || state == .paused) {
+            return .animate
+        }
+        if board.state.marks.contains(where: { $0.visibleFraction(at: t, reduced: false) < 1 }) { return .animate }
+        var wake = min(holdUntil ?? .infinity, stateReset ?? .infinity, proposal?.expires ?? .infinity)
+        for mark in ink {
+            if mark.visibleFraction(at: t, reduced: false) < 1 { return .animate }
+            wake = min(wake, mark.until - max(0, mark.fade))
+        }
+        if let mark = proposalMark { wake = min(wake, mark.until - mark.fade) }
+        if wake <= t { return .animate }
+        return wake.isFinite ? .wake(at: wake) : .idle
+    }
 
     public func advance(now t: Double = BuddyModel.now) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
@@ -433,7 +479,7 @@ public final class BuddyModel: ObservableObject {
         if flight == nil {
             let completion = flightCompletion
             flightCompletion = nil
-            completion?()
+            completion?.resume()
             if let next = landing, next.due <= t {
                 landing = nil
                 next.action()

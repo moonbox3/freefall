@@ -460,3 +460,26 @@ func failedCaptureEndsDryRunWithoutSubmittingStaleFrames(_ beforeRequest: Bool) 
     #expect(AppRequest(suggestion: "Google Chrome", instruction: "Put Chrome in front")?.name == "Google Chrome")
     #expect(AppRequest(suggestion: "Chrome", instruction: "What is chromebook?") == nil)
 }
+
+@Test func nextTurnUsesFrameMetadataAndConfirmedReceiptWithoutEchoingPayload() throws {
+    let provider = ScriptedNative()
+    let planner = NativePlanner(provider: provider, mode: .background, confirmations: false)
+    defer { planner.close() }
+    var events = [Envelope]()
+    planner.event = { events.append($0) }
+    planner.virtualCursor = { _ in (15, 21) }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "Use the fixture"]))
+    #expect(provider.contexts.first?.contains("Virtual cursor: 15,21") == true)
+    #expect(provider.contexts.first?.contains("Acknowledged inputs") == false)
+    provider.callbacks[0]("type \"fixture payload\"")
+    let id = try #require(events.last?.data["cmds"]?.array?.first?["cmd_id"]?.string)
+    planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
+        ["cmd_id": .string(id), "ok": true, "observed": ["completed_ticks": "25"]]
+    ]]))
+    planner.observe(sample(2, 26))
+    try #require(provider.contexts.count == 2)
+    #expect(provider.contexts[1].contains("Frame 2"))
+    #expect(provider.contexts[1].contains("typed 15 bytes"))
+    #expect(!provider.contexts[1].contains("fixture payload"))
+}

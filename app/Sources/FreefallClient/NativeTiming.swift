@@ -11,13 +11,14 @@ struct NativeTiming {
     private var preview: Double?
     private var response = 0.0
     private var received = 0.0
-    private var observation: Double?
+    private(set) var observation: Double?
     private var awaitingPicture: String?
     private var latest: (String, [String: JSONValue])?
 
     mutating func begin(speech: Double?) {
         self = Self()
         self.speech = speech
+        request = submitted
     }
 
     mutating func sent(_ frame: CapturedFrame) {

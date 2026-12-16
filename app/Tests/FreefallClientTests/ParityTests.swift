@@ -446,3 +446,40 @@ extension Probe: NativeSpeechActivity {}
         #expect(model.state == "stopped")
     }
 }
+
+@Test func authoritativeTargetReplacesInertPreviewAndCancelsItsID() throws {
+    let model = Probe(), planner = model.start()
+    defer { planner.close() }
+    model.preview?("click 10 1")
+    #expect(model.events.last?.data["target_y"] == nil)
+    model.preview?("5\n")
+    let provisional = try #require(model.events.last?.data["cmd_id"]?.string)
+    #expect(model.events.last?.data["target_y"]?.int == 15)
+    model.callbacks[0]("click 25 30")
+    let confirmation = try #require(model.events.last?.data["cmd_id"]?.string)
+    #expect(confirmation != provisional)
+    #expect(model.events.contains { $0.data["cmd_id"]?.string == provisional && $0.data["phase"]?.string == "cancelled" })
+    #expect(!model.events.contains { $0.type == EventType.commands })
+    planner.observe(image(2, display: 2))
+    #expect(model.state == "stopped")
+}
+
+@Test func timedPointIsScopedToItsPendingCommandAndFrame() throws {
+    let model = Probe()
+    let planner = NativePlanner(provider: model, mode: .background)
+    defer { planner.close() }
+    planner.virtualCursor = { _ in (5, 20) }
+    planner.event = { model.events.append($0) }
+    planner.observe(image(1))
+    model.transcript?("Where is Search?")
+    let cb = try #require(model.callbacks.first)
+    cb("move +10,-3 2100")
+    let wire = try #require(model.events.last)
+    let command = try #require(try wire.payload(CommandsEvent.self).cmds.first)
+    #expect(command.line == "point 15 17")
+    #expect(planner.motionSpeed(for: command.cmd_id) == 2100)
+    #expect(planner.motionSpeed(for: "wrong") == nil)
+    model.ack(planner, command.cmd_id)
+    #expect(planner.motionSpeed(for: command.cmd_id) == nil)
+    #expect(model.state == "done")
+}

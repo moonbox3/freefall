@@ -24,6 +24,8 @@ impl Session {
         }
         if generation != self.generation {
             self.frames.clear();
+            // Sequence zero identifies a frameless operation such as a URL handoff.
+            self.commands.retain(|_, (basis, _)| *basis == 0);
             self.generation = generation;
         }
         self.latest = Some(seq);
@@ -41,21 +43,29 @@ impl Session {
     fn transition(&mut self, id: &str, seq: u32, op: u8) -> bool {
         use Phase::*;
         match op {
-            0 if !id.is_empty() && !self.commands.contains_key(id) => {
+            0 if !id.is_empty()
+                && !self.commands.contains_key(id)
+                && (seq == 0 || self.latest.is_none() || self.frames.contains(&seq)) =>
+            {
                 self.commands.insert(id.to_owned(), (seq, Begun));
                 true
             }
-            1 | 2 => {
+            1 | 2 | 3 | 7 => {
                 let Some((basis, phase)) = self.commands.get_mut(id) else {
                     return false;
                 };
-                if *basis != seq || *phase != if op == 1 { Begun } else { Ready } {
+                if *basis != seq {
                     return false;
                 }
-                *phase = if op == 1 { Ready } else { Running };
+                match op {
+                    1 if *phase == Begun => *phase = Ready,
+                    2 if *phase == Ready => *phase = Running,
+                    3 => return self.commands.remove(id).is_some(),
+                    7 => return *phase == Begun,
+                    _ => return false,
+                }
                 true
             }
-            3 => self.commands.remove(id).is_some(),
             _ => false,
         }
     }
@@ -118,6 +128,40 @@ mod tests {
         assert!(!s.frames.contains(&65));
         assert!(!s.observe(67, 1));
     }
+    #[test]
+    fn preview_and_end_require_matching_frame_and_phase() {
+        let mut s = Session::default();
+        assert!(!s.transition("a", 4, 7));
+        assert!(s.transition("a", 4, 0));
+        assert!(s.transition("a", 4, 7));
+        assert!(!s.transition("a", 5, 7));
+        assert!(!s.transition("a", 5, 3));
+        assert!(s.transition("a", 4, 1));
+        assert!(!s.transition("a", 4, 7));
+        assert!(s.transition("a", 4, 2));
+        assert!(!s.transition("a", 0, 3));
+        assert!(s.transition("a", 4, 3));
+        assert!(!s.transition("a", 4, 3));
+    }
+
+    #[test]
+    fn display_change_revokes_only_frame_bound_commands() {
+        let mut s = Session::default();
+        assert!(s.observe(3, 1));
+        assert!(s.transition("a", 3, 0));
+        assert!(s.transition("b", 0, 0));
+        assert!(!s.observe(3, 2));
+        assert!(s.transition("a", 3, 7));
+        assert!(s.observe(4, 2));
+        assert!(!s.transition("a", 3, 1));
+        assert!(!s.transition("a", 3, 0));
+        assert!(s.transition("a", 4, 0));
+        assert!(!s.transition("a", 3, 3));
+        assert!(s.transition("a", 4, 7));
+        assert!(s.transition("b", 0, 1));
+        assert!(s.transition("b", 0, 2));
+    }
+
     #[test]
     fn cancellation_and_single_dispatch() {
         let mut s = Session::default();

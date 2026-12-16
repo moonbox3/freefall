@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import QuartzCore
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -279,23 +281,38 @@ struct PillContent: View {
     }
 }
 
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// A display link retains its selector target. Keep that ownership separate
+/// from the controller so hiding or releasing a session stops all callbacks.
+private final class OverlayTick: NSObject {
+    weak var owner: OverlayController?
+    @objc func tick(_ sender: CADisplayLink) { owner?.step() }
+}
+
+/// Owns the overlay windows. Wake for model changes, draw on display refresh
+/// while animating, then sleep until the next actual deadline.
 public final class OverlayController {
     public let model: BuddyModel
     var panels: [OverlayPanel] = []
-    var timer: Timer?
-    var observer: NSObjectProtocol?
+    private var timer: Timer?
+    private var link: CADisplayLink?
+    private var updates: AnyCancellable?
+    private var observer: NSObjectProtocol?
+    private var pending = false
+    private var stepping = false
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
     }
 
-    public func show() {
-        rebuild()
+    deinit {
         timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        link?.invalidate()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    public func show() {
+        updates = model.objectWillChange.sink { [weak self] _ in self?.wake() }
+        rebuild()
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -304,8 +321,12 @@ public final class OverlayController {
     }
 
     public func hide() {
-        timer?.invalidate()
-        timer = nil
+        updates = nil
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        stopClock()
+        model.cancelFlight()
+        if model.confirm != nil { model.answerConfirm(false) }
         panels.forEach { $0.orderOut(nil) }
         OwnWindows.setTakingClicks([])
     }
@@ -324,6 +345,7 @@ public final class OverlayController {
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
 
     func rebuild() {
+        stopClock()
         for p in panels {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
@@ -334,6 +356,7 @@ public final class OverlayController {
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
+            if visibleToCapture { p.sharingType = .readOnly }
             let b = CGDisplayBounds(id)
             let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
             p.contentView = host
@@ -341,19 +364,72 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
             return p
         }
+        wake()
+    }
+
+    private func stopClock() {
+        link?.invalidate()
+        link = nil
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func wake() {
+        guard updates != nil, !stepping, !pending, link == nil else { return }
+        pending = true
+        // objectWillChange arrives before the new value. Defer this one step
+        // to coalesce mutations and keep immediate landings cancellable.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            if self.updates != nil { self.step() }
+        }
+    }
+
+    private func schedule(_ demand: BuddyModel.FrameDemand) {
+        if demand == .animate, link != nil { return }
+        stopClock()
+        let next: Timer
+        switch demand {
+        case .idle:
+            return
+        case .wake(let deadline):
+            next = Timer(timeInterval: max(0.001, deadline - BuddyModel.now), repeats: false) { [weak self] _ in
+                self?.step()
+            }
+        case .animate:
+            let target = OverlayTick()
+            target.owner = self
+            let tip = model.flight?.end ?? model.pose.tip
+            let screen = panels.first { CGDisplayBounds($0.displayID).contains(tip) }?.screen ?? NSScreen.main
+            link = screen?.displayLink(target: target, selector: #selector(OverlayTick.tick(_:)))
+            link?.add(to: .main, forMode: .common)
+            // A display link may stall when its screen sleeps or is removed.
+            // Pending approvals and callbacks still have monotonic deadlines.
+            next = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self, BuddyModel.now - self.model.lastAdvance >= 0.09 else { return }
+                self.step()
+            }
+        }
+        timer = next
+        RunLoop.main.add(next, forMode: .common)
     }
 
     func step() {
-        let pointer = Displays.pointer
+        guard !stepping, updates != nil else { return }
+        stepping = true
+        defer { stepping = false }
         model.advance()
+        guard updates != nil else { return } // a landing may have hidden us
         // Clicks pass through except over a pill.
         let pill = model.showsCursor ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
-        let overPill = pill?.contains(pointer) ?? false
+        let overPill = pill?.contains(Displays.pointer) ?? false
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
         }
+        schedule(model.frameDemand(at: model.lastAdvance))
     }
 }
