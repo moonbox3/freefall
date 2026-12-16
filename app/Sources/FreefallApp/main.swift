@@ -59,8 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
+        popover.contentViewController = NSHostingController(rootView: controls)
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.show()
@@ -82,13 +81,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded {
-            show("onboarding")
-        } else if !state.disclosureAccepted || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) {
+        if state.onboarded && state.disclosureAccepted && CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() {
             state.connect()
         }
-        // If macOS needs a new grant after a rebuild, leave the menu bar
-        // available. The first request can connect without replaying setup.
+        presentStartupWindow()
+    }
+
+    private var controls: PopoverView {
+        PopoverView(state: state, openSettings: { [weak self] in self?.show("settings") },
+                    openHistory: { [weak self] in self?.show("history") })
+    }
+
+    private func presentStartupWindow() {
+        if !state.onboarded {
+            show("onboarding")
+        } else if !state.disclosureAccepted {
+            // Accepting this screen should resume the deferred connection.
+            state.needsDisclosure = true
+            show("disclosure")
+        } else {
+            show("controls")
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // The transparent overlays count as visible windows even when no
+        // controls are open. Reopening must not reconnect or interrupt a task.
+        if statusItem != nil { presentStartupWindow() }
+        return false
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -118,6 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func togglePopover() {
+        if let w = windows["controls"], w.isVisible || w.isMiniaturized {
+            if w.isKeyWindow { w.close() } else { show("controls") }
+            return
+        }
         guard let b = statusItem?.button else { return }
         if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
     }
@@ -125,13 +149,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func show(_ name: String) {
         popover.performClose(nil)
         if let w = windows[name] {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            if w.screen == nil { w.center() }
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = AppWindows.make(name, state: state) { [weak self] in
-            self?.windows[name]?.close()
-            if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
+        let w: NSWindow
+        if name == "controls" {
+            let host = NSHostingController(rootView: controls.background(.regularMaterial))
+            host.sizingOptions = [.preferredContentSize, .minSize, .maxSize]
+            w = NSWindow(contentViewController: host)
+            w.styleMask = [.titled, .closable, .miniaturizable]
+            w.title = "Freefall"
+            w.collectionBehavior = [.moveToActiveSpace]
+        } else {
+            w = AppWindows.make(name, state: state) { [weak self] in
+                guard let self else { return }
+                self.windows[name]?.close()
+                if name != "disclosure" { self.state.connect() }
+                self.show("controls")
+            }
         }
         w.isReleasedWhenClosed = false
         w.center()
