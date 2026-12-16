@@ -154,9 +154,26 @@ peer and the OpenAI Realtime API use different signaling and media formats.
 
 For a compatible WebRTC peer, see the [media protocol](protocol/README.md#native-media).
 The project does not include a hosted WebRTC inference service.
-Local ad-hoc WebRTC builds use ordinary code signing because the app and
-framework have no common Team ID. Developer ID builds sign the nested
-framework and app with the same identity and enable hardened runtime.
+### Local development signing
+
+By default, local builds are ad-hoc signed. To reuse one Apple Development
+identity across rebuilds, run these commands from your checkout. Replace
+`FINGERPRINT` with the 40-character hash beside your Apple Development
+certificate in the first command’s output.
+
+```sh
+security find-identity -v -p codesigning
+git config --local freefall.developmentSigningIdentity FINGERPRINT
+make native
+```
+
+The app, embedded frameworks, fixture and CLI use the same signing identity
+and hardened runtime. Local development signing skips the timestamp service
+and notarization. macOS may ask for permission again when the identity changes.
+If the configured identity expires or is missing, the build stops before
+replacing the bundle. Use `git config --local --unset freefall.developmentSigningIdentity`
+to return to ad-hoc signing. An explicit `FREEFALL_SIGN_ID` still takes
+precedence for timestamped Developer ID releases.
 
 ## How it works
 

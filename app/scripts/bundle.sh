@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build Freefall.app and FixtureApp.app into app/build/.
 #
-#   scripts/bundle.sh                  release build, ad-hoc signature
+#   scripts/bundle.sh                  release build, local signing preference or ad-hoc
 #   FREEFALL_CONFIG=debug scripts/bundle.sh debug build (faster, smaller disk use)
 #   FREEFALL_SIGN_ID="Developer ID Application: Name (TEAMID)" scripts/bundle.sh
 #                                      Developer ID signature with hardened runtime
@@ -15,6 +15,19 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${FREEFALL_CONFIG:-release}"
 SIGN_ID="${FREEFALL_SIGN_ID:-}"
+TIMESTAMP=--timestamp
+# A local opt-in must never select a different key after certificate rotation.
+# Explicit Developer ID release builds keep their secure timestamp.
+if [ -z "$SIGN_ID" ] && local_id=$(git config --local --get freefall.developmentSigningIdentity 2>/dev/null); then
+  if ! security find-identity -v -p codesigning |
+      awk -v id="$local_id" '$2 == id && /"Apple Development: / { found = 1 } END { exit !found }'; then
+    echo "Configured Apple Development identity unavailable. Check Keychain or unset freefall.developmentSigningIdentity." >&2
+    exit 1
+  fi
+  SIGN_ID="$local_id"
+  TIMESTAMP=--timestamp=none
+  echo "==> local Apple Development signing (no timestamp service)"
+fi
 OUT="build"
 
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
@@ -36,7 +49,7 @@ make_app() {
     for framework in WebRTC CTranscribe; do
       ditto "$BIN/$framework.framework" "$frameworks/$framework.framework"
       if [ -n "$SIGN_ID" ]; then
-        codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$frameworks/$framework.framework"
+        codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$frameworks/$framework.framework"
       else
         codesign --force --sign - "$frameworks/$framework.framework"
       fi
@@ -50,7 +63,7 @@ make_app() {
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
-    codesign --force --options runtime --timestamp --entitlements "$ents" --sign "$SIGN_ID" "$app"
+    codesign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
   elif [ "$name" = Freefall ] && [ "${FREEFALL_RTC:-0}" = 1 ]; then
     # Local ad-hoc binaries have no shared Team ID with dynamic frameworks.
     codesign --force --entitlements "$ents" --sign - "$app"
@@ -70,7 +83,7 @@ if [ "${FREEFALL_RTC:-0}" = 1 ]; then
   install_name_tool -add_rpath '@executable_path/Freefall.app/Contents/Frameworks' "$OUT/freefall-client"
 fi
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$OUT/freefall-client"
+  codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/freefall-client"
 elif [ "${FREEFALL_RTC:-0}" = 1 ]; then
   codesign --force --sign - "$OUT/freefall-client"
 else
