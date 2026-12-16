@@ -9,6 +9,7 @@ final class NativePlanner {
     private let provider: NativeProvider
     private let voice: NativeVoice?
     var resolveDirect: ((String, CapturedFrame, @escaping (DirectResolution) -> Void) -> Void)?
+    var cursorDemo: (() -> Void)?
     var prepareIntent: ((String, CapturedFrame) -> Void)?
     private var direct: DirectProposal?
     private var triedDirect = false
@@ -76,6 +77,24 @@ final class NativePlanner {
     private var lines = ArraySlice<ParsedLine>()
     private var acting: Bool { mode == .background || mode == .drive }
     private var live = false
+    private var recentReply: (words: [String], until: Double)?
+
+    /// A loudspeaker can feed a long reply back to the microphone, sometimes
+    /// split into multiple turns. Never turn its verbatim fragments into tasks.
+    func speakingReply(_ text: String) {
+        guard live else { return }
+        let words = DesktopRequest.tokens(text)
+        let duration = min(30, Double(words.count) * 0.5 + 3)
+        recentReply = (words, ProcessInfo.processInfo.systemUptime + duration)
+    }
+
+    private func isPlayback(_ text: String) -> Bool {
+        guard live, task == nil, let recentReply,
+              ProcessInfo.processInfo.systemUptime < recentReply.until else { return false }
+        let words = DesktopRequest.tokens(text)
+        guard words.count >= 5, words.count <= recentReply.words.count else { return false }
+        return recentReply.words.indices.contains { recentReply.words[$0...].starts(with: words) }
+    }
     var event: ((Envelope) -> Void)?
 
     init(provider: NativeProvider, mode: InputMode, confirmations: Bool = true, speech: LocalSpeech? = nil) {
@@ -85,6 +104,7 @@ final class NativePlanner {
         self.confirmations = confirmations
         voice?.transcript = { [weak self] text in
             guard let self, !text.isEmpty else { return }
+            if self.isPlayback(text) { self.speechStart = nil; return }
             self.emit(EventType.liveTranscript, ["role": "user", "text": .string(text), "final": true])
             self.spoken(text)
         }
@@ -166,6 +186,10 @@ final class NativePlanner {
         let directive = VoiceDirective.parse(text)
         if case .stop = directive {
             finish("Stopped", notify: false)
+            return
+        }
+        if task == nil, let cursorDemo, CursorTour.requested(by: text) {
+            cursorDemo()
             return
         }
         guard task != nil else { begin(text, speech: speechStart, spokenRequest: live); return }
@@ -409,6 +433,7 @@ final class NativePlanner {
         }
         if !enabled && listeningForCorrection { finish("Paused", notify: false) }
         live = enabled
+        recentReply = nil
         voice.listen(enabled)
         emit(EventType.liveState, ["on": .bool(enabled), "provider": .string(voice is LocalSpeech ? "Cohere (local)" : provider.name)])
     }

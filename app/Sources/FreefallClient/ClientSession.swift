@@ -169,6 +169,9 @@ public final class ClientSession {
         connection.local?.resolveDirect = { [weak self] text, frame, reply in
             self?.resolveDirect(text, frame: frame, reply: reply)
         }
+        if let overlay {
+            connection.local?.cursorDemo = { [weak overlay] in overlay?.model.playCursorDemo() }
+        }
         connection.local?.prepareIntent = { [weak self] text, frame in self?.prepareDirect(text, frame: frame) }
         KeyboardLayout.shared.warmUp()
         connection.requestEvidence = { [weak self] ticks in self?.capturer?.requestEvidence(after: ticks) }
@@ -689,7 +692,10 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         if live == nil { overlay?.model.say(text) }
-        if (live == nil || connection.url.scheme == "native"), !stopped { speaker?.speak(text) }
+        if (live == nil || connection.url.scheme == "native"), !stopped, let speaker {
+            connection.local?.speakingReply(text)
+            speaker.speak(text)
+        }
         events.say(text)
     }
 

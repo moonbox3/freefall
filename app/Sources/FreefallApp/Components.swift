@@ -53,7 +53,8 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .disabled(disabled)
+                .help(disabled ? "Drive uses your real mouse. Enable it in Settings → Safety. The virtual cursor works in Background." : m.note)
                 .accessibilityLabel(m.title)
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
@@ -76,7 +77,7 @@ extension InputMode {
     var note: String {
         switch self {
         case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Acts in your apps while you keep working. Your pointer stays put."
+        case .background: return "Freefall moves its orange cursor. You keep control of your mouse."
         case .drive: return "Uses your real mouse and keyboard. Move to take over."
         case .guide: return "Explains, points and draws. You do the clicking; it never acts."
         }

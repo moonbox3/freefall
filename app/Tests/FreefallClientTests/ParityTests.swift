@@ -336,3 +336,21 @@ extension Probe: NativeSpeechActivity {}
         #expect(!model.events.contains { $0.type == EventType.commands })
     }
 }
+
+@MainActor @Test func spokenCursorDemoBypassesInferenceAndIgnoresPlayback() {
+    let model = Probe()
+    let planner = NativePlanner(provider: model, mode: .background)
+    defer { planner.close() }
+    var demos = 0
+    planner.cursorDemo = { demos += 1 }
+    planner.event = { model.events.append($0) }
+    planner.receive(Envelope(type: EventType.liveStart, ts: 0))
+    planner.observe(image(1))
+    planner.speakingReply("What specific demo do you want? I can show you the cursor.")
+    model.transcript?("What specific demo do you want?")
+    model.transcript?("Can you show me a cursor demo?")
+    #expect(demos == 1 && model.observations.isEmpty)
+    #expect(!model.events.contains { $0.type == EventType.commands || $0.type == EventType.confirmRequest })
+    model.transcript?("Find the search field")
+    #expect(model.observations == [1])
+}

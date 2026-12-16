@@ -176,6 +176,39 @@ public final class BuddyModel: ObservableObject {
         return true
     }
     @Published public var visible = true
+    @Published private(set) var liveCursor = false
+    private var tour: CursorTour?
+
+    /// One initial placement on the active display. Never follow the user.
+    public func setLiveCursor(_ enabled: Bool) {
+        liveCursor = enabled
+        if !enabled { stopCursorDemo(); return }
+        guard visible, confirm == nil, landing == nil, flight == nil, tour == nil else { return }
+        let display = Displays.containing(Displays.pointer) ?? Displays.main
+        let target = CGPoint(x: display.x + 0.72 * display.widthPt, y: display.y + 0.35 * display.heightPt)
+        previewTarget(target)
+    }
+
+    /// A preview owns no input, model turn, audio session, or landing callback.
+    public func playCursorDemo() {
+        let display = Displays.containing(Displays.pointer) ?? Displays.main
+        playCursorDemo(in: CGRect(x: display.x, y: display.y, width: display.widthPt, height: display.heightPt),
+                       now: Self.now, reduced: Theme.Motion.reduce)
+    }
+
+    func playCursorDemo(in bounds: CGRect, now: Double, reduced: Bool) {
+        guard visible, confirm == nil, landing == nil, flightCompletion == nil, !bounds.isEmpty else { return }
+        cancelFlight()
+        let demo = CursorTour(bounds: bounds, start: now, reduced: reduced)
+        tour = demo
+        pose.tip = demo.point(at: now)
+    }
+
+    public func stopCursorDemo() {
+        guard tour != nil else { return }
+        tour = nil
+        ripple = nil
+    }
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
         didSet {}
@@ -206,7 +239,7 @@ public final class BuddyModel: ObservableObject {
     // for hit testing the overlay controls, never to steer the agent.
     var showsCursor: Bool {
         guard visible else { return false }
-        if flight != nil || holdUntil != nil || bubble != nil || confirm != nil { return true }
+        if liveCursor || tour != nil || flight != nil || holdUntil != nil || bubble != nil || confirm != nil { return true }
         return state == .error || state == .paused
     }
 
@@ -248,6 +281,7 @@ public final class BuddyModel: ObservableObject {
     public func say(_ text: String) { bubble = Bubble(text: text, start: Self.now) }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
+        stopCursorDemo()
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
@@ -277,6 +311,7 @@ public final class BuddyModel: ObservableObject {
 
     /// `clear`, and Esc: every drawing goes at once.
     public func clearInk() {
+        stopCursorDemo()
         if !ink.isEmpty { ink.removeAll() }
         clearCommandPreview()
         board = CanvasBoard()
@@ -296,6 +331,7 @@ public final class BuddyModel: ObservableObject {
     /// A replacement or physical takeover revokes pending input callbacks.
     /// Waiters on flyAndLand must still be resumed, even when interrupted.
     public func cancelFlight() {
+        stopCursorDemo()
         flight = nil
         previewingTarget = false
         landing = nil
@@ -346,7 +382,13 @@ public final class BuddyModel: ObservableObject {
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
         if abs(lv - micLevel) > 0.002 { micLevel = lv }
 
-        if let f = flight {
+        if let tour {
+            p.tip = tour.point(at: t)
+            if tour.finished(at: t) {
+                self.tour = nil
+                holdUntil = t + 1.5
+            }
+        } else if let f = flight {
             let pz = f.pose(at: t)
             p.tip = pz.point
             p.tilt = pz.tilt

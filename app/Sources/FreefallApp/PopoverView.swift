@@ -173,6 +173,14 @@ struct PopoverView: View {
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
+            if state.mode == .background || state.mode == .guide {
+                Button(state.showBuddy ? "Show cursor demo" : "Show and enable virtual cursor") {
+                    state.previewCursor()
+                }
+                .buttonStyle(SecondaryButton())
+                .disabled(state.current != nil || state.demo == .running)
+                .help("Watch the orange cursor cross this display without clicking or moving your mouse.")
+            }
             if state.live, let feedback = state.voiceFeedback {
                 Text(feedback).font(T.callout).foregroundStyle(P.ink).lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

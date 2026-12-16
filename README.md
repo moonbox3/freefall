@@ -51,15 +51,18 @@ The native build defaults to `native://planner` for OpenAI unless you saved
 a Brain URL. It uses the Responses API directly and needs no local server.
 The default OpenAI model is `gpt-5.4-mini`. Saved model names take precedence.
 
-Freefall’s orange virtual cursor appears for tasks and points, moves between
-agent targets, and hides at rest. It never follows the system pointer.
+In Background or Guide, select **Show cursor demo** to watch Freefall’s orange
+arrow move across the display. You can also type “Show me a demo” or say it
+during a native Live session. The demonstration never clicks, types or sends
+a screenshot. While Live is on the arrow stays visible between actions. It
+never follows your system pointer.
 Try “Move your virtual cursor to the top right corner” or “Point to the Search
 button”. Native cursor movement only draws on the overlay. When an action needs
 approval, Freefall can preview its target before sending input. The countdown
 expires without acting. Live transcripts stay off the pointer.
 
-Use Background to act without moving your mouse. Drive can still send real
-mouse input. Use `/cursor ring`, `/cursor drop` or `/cursor arrow` to change
+Use Background to act without moving your mouse. Drive uses the system
+mouse and keyboard and requires **Settings → Safety → Allow Drive mode**. Use `/cursor ring`, `/cursor drop` or `/cursor arrow` to change
 its appearance for the session.
 
 In **Settings → General → Brain**, choose a provider, set the model,

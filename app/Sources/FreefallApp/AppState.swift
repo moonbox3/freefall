@@ -47,13 +47,19 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue && live { endLive(notify: true) }
-            if mode != oldValue, let active = session {
-                interruptHistory()
-                active.close()
-                session = nil
-                status = .off
-            }
+            guard mode != oldValue else { return }
+            endLive(notify: true)
+            guard let active = session else { return }
+            // A request queued in Guide must never run under a more permissive mode.
+            let reconnect = status == .connected || status == .connecting
+            pendingText.removeAll()
+            interruptHistory()
+            active.close()
+            session = nil
+            status = .off
+            label = .idle
+            brainNote = nil
+            if reconnect { connect() }
         }
     }
     @Published private var savedBrainURL: String?
@@ -569,6 +575,11 @@ final class AppState: ObservableObject {
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if current == nil, CursorTour.requested(by: t) {
+            previewCursor()
+            draft = ""
+            return
+        }
         if handleRecordingCommand(t) { draft = ""; return }
         if effectiveMode == .dryRun, t.lowercased() == Self.instantDemoText, current == nil, !live, demo != .running {
             runInstantDemo()
@@ -630,6 +641,12 @@ final class AppState: ObservableObject {
         return Executor(mode: .dryRun).execute(.scroll(x: w / 2, y: h / 2, dx: 0, dy: -120), mapping: mapping)
     }
 
+    func previewCursor() {
+        guard current == nil, demo != .running else { return }
+        if !showBuddy { showBuddy = true }
+        overlay.model.playCursorDemo()
+    }
+
     func runInstantDemo() {
         guard current == nil, demo != .running, !live else { return }
         demoInstant = true
@@ -663,6 +680,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        overlay.model.stopCursorDemo()
         recordings.stop()
         recordingNotice = ""
         pendingWork = nil
@@ -707,6 +725,7 @@ final class AppState: ObservableObject {
             return
         }
         live = true
+        overlay.model.setLiveCursor(true)
         if label == .idle { label = .listening }
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
@@ -716,6 +735,7 @@ final class AppState: ObservableObject {
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        overlay.model.setLiveCursor(false)
         if label == .listening { label = .idle }
         liveDetail = nil
         voiceFeedback = nil

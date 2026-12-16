@@ -105,7 +105,9 @@ struct OverlayRootView: View {
             }
             if model.showsCursor && onThisScreen {
                 if model.cursorStyle == .arrow {
-                    VirtualCursor().position(x: tip.x + 9, y: tip.y + 10.5)
+                    VirtualCursor()
+                        .scaleEffect(1.28, anchor: .topLeading)
+                        .position(x: tip.x + 9, y: tip.y + 10.5)
                 } else if model.cursorStyle == .ring {
                     Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
                         .background(Circle().stroke(.white, lineWidth: 4))
