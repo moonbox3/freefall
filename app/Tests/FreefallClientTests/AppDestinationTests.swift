@@ -15,7 +15,15 @@ import FreefallCore
             #expect(request.matches([nightly, stable]) == [stable])
             #expect(request.matches([nightly, beta]).count == 2)
         }
-        #expect(AppRequest("open T3 Code")?.activate == false)
+        #expect(AppRequest("open T3 Code")?.activate == true)
+        #expect(AppRequest("open T3 Code in the background")?.activate == false)
+        #expect(AppRequest("launch T3 Code")?.activate == false)
+        let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+        for phrase in ["Can you open Chrome?", "Open Chrome, I approve.", "open Google Chrome", "Open my Chrome app please"] {
+            let request = try #require(AppRequest(phrase))
+            #expect(request.activate && request.explicit && request.matches([chrome]) == [chrome])
+        }
+        #expect(AppRequest("open Chrome settings")?.matches([chrome]) == [])
         #expect(AppRequest("open Code")?.matches([nightly, stable]) == [])
         #expect(AppRequest("open T3 Code and delete a thread") == nil)
         #expect(AppRequest("do not switch to T3 Code") == nil)

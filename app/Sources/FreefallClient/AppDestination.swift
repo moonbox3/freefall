@@ -2,7 +2,7 @@ import AppKit
 import CoreServices
 import FreefallCore
 
-/// A single user request to switch apps. Never parse a model answer as one.
+/// A local app request. A model-selected name must also occur in the user’s words.
 struct AppRequest {
     let name: String
     let activate: Bool
@@ -11,19 +11,43 @@ struct AppRequest {
     init?(_ text: String) {
         let s = text.trimmingCharacters(in: .whitespaces)
         guard s.count <= 140, !s.contains(where: { $0.isNewline }),
-              let m = s.wholeMatch(of: #/(?i)(?:freefall,? )?(?:(?:can|could|would|will) you )?(?:please )?(go to|switch to|bring up|focus|launch|open|activate) (?:my |the )?([\p{L}\p{N}][\p{L}\p{N} ()+_-]*?)(?:,? please)?[.?!]?/#)
+              let m = s.wholeMatch(of: #/(?i)(?:freefall,? )?(?:(?:can|could|would|will) you )?(?:please )?(go to|switch to|bring up|focus|launch|open|activate) (?:my |the )?([\p{L}\p{N}][\p{L}\p{N} ()+_-]*?)(?:,? please|, i approve)?[.?!]?/#)
         else { return nil }
         let verb = m.1.lowercased()
         let raw = String(m.2).trimmingCharacters(in: .whitespaces)
-        let hasAppSuffix = raw.lowercased().hasSuffix(" app")
-        let target = hasAppSuffix ? String(raw.dropLast(4)) : raw
+        let background = " in the background"
+        let keepFocus = raw.lowercased().hasSuffix(background)
+        let label = keepFocus ? String(raw.dropLast(background.count)) : raw
+        let hasAppSuffix = label.lowercased().hasSuffix(" app")
+        let target = hasAppSuffix ? String(label.dropLast(4)) : label
         let words = DesktopRequest.tokens(target)
         guard !words.isEmpty, words.count <= 9,
               !words.contains(where: { ["then", "and", "or", "if", "unless", "without"].contains($0) }),
               OpenTarget.folders[target.lowercased()] == nil else { return nil }
-        name = target
-        activate = !["open", "launch"].contains(verb)
-        explicit = hasAppSuffix || ["launch", "switch to", "activate"].contains(verb)
+        // Reuse the vocabulary, never a partial prediction. Only an exact
+        // match for the full spoken target may select an application.
+        let known = SpeculativeIntentPredictor.defaultApps.first { $0.aliases.contains(words) }
+        name = known?.name ?? target
+        activate = !keepFocus && verb != "launch"
+        explicit = known != nil || hasAppSuffix || keepFocus || ["launch", "switch to", "activate"].contains(verb)
+    }
+
+    /// A suggestion may select a mentioned app in a longer request. Neither
+    /// screen text nor the model can supply an unrelated app or a path.
+    init?(suggestion: String, instruction: String) {
+        guard !suggestion.isEmpty, suggestion.count <= 100,
+              !suggestion.contains(where: { $0.isNewline || "/:~".contains($0) }),
+              OpenTarget.folders[suggestion.lowercased()] == nil else { return nil }
+        let requested = DesktopRequest.tokens(suggestion)
+        let words = DesktopRequest.tokens(instruction)
+        let known = SpeculativeIntentPredictor.defaultApps.first { $0.aliases.contains(requested) }
+        let spellings = known?.aliases ?? [requested]
+        guard spellings.contains(where: { tokens in
+            !tokens.isEmpty && words.indices.contains(where: { words[$0...].starts(with: tokens) })
+        }) else { return nil }
+        name = known?.name ?? suggestion
+        activate = true
+        explicit = true
     }
 
     // Treat speech spacing as insignificant. Ignore only recognized release

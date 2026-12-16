@@ -166,6 +166,9 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        connection.local?.resolveApplication = { [weak self] request, reply in
+            self?.resolveApplication(request, reply: reply)
+        }
         connection.local?.resolveDirect = { [weak self] text, frame, reply in
             self?.resolveDirect(text, frame: frame, reply: reply)
         }

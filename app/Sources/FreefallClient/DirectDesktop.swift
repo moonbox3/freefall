@@ -196,6 +196,23 @@ extension ClientSession {
         }
     }
 
+    func resolveApplication(_ request: AppRequest, reply: @escaping (DirectResolution) -> Void) {
+        let target = config.targetApp
+        let bound = capturer?.bound
+        guard !config.isPrivate || bound != nil else { reply(.decline("Private capture is unavailable")); return }
+        let epoch = captureEpoch, ticket = generation
+        axWork.async { [weak self] in
+            let result = request.resolve(target: target, bound: bound)
+            DispatchQueue.main.async {
+                guard let self, self.captureEpoch == epoch, self.generation == ticket, !self.stopped else {
+                    reply(.decline("Capture changed"))
+                    return
+                }
+                reply(result)
+            }
+        }
+    }
+
     func resolveDirect(_ text: String, frame: CapturedFrame, preparing: Bool = false,
                        reply: @escaping (DirectResolution) -> Void) {
         if !preparing {
@@ -209,20 +226,7 @@ extension ClientSession {
             }
         }
         if !preparing, let request = AppRequest(text) {
-            let target = config.targetApp
-            let bound = capturer?.bound
-            guard !config.isPrivate || bound != nil else { reply(.decline("Private capture is unavailable")); return }
-            let epoch = captureEpoch, ticket = generation
-            axWork.async { [weak self] in
-                let result = request.resolve(target: target, bound: bound)
-                DispatchQueue.main.async {
-                    guard let self, self.captureEpoch == epoch, self.generation == ticket, !self.stopped else {
-                        reply(.decline("Capture changed"))
-                        return
-                    }
-                    reply(result)
-                }
-            }
+            resolveApplication(request, reply: reply)
             return
         }
         guard let intent = DesktopRequest.parse(text) else { reply(.fallback); return }

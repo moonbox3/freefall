@@ -160,6 +160,7 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     @Published var voiceFeedback: String?
+    @Published var activityDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
@@ -518,6 +519,7 @@ final class AppState: ObservableObject {
         }
         s.events.label = { [weak self, weak s] l in
             guard let self, self.session === s else { return }
+            self.activityDetail = l.detail
             let next = BuddyState(label: l.label)
             self.label = next == .listening && !self.live && !self.listening ? .idle : next
         }

@@ -4,14 +4,14 @@ import FreefallCore
 
 /// Explicit, billable diagnostic. Fixed generated input only. Never starts
 /// the normal app, desktop capture, microphone, action executor or history.
-@MainActor public func checkOpenAIRealtime() async throws -> Bool {
+@MainActor public func checkOpenAIRealtime(appLookup: Bool = false) async throws -> Bool {
 #if FREEFALL_RTC
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: file) }
     let say = Process()
     say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
     say.arguments = ["-v", "Samantha", "--file-format=WAVE", "--data-format=LEI16@24000", "--channels=1",
-                     "-o", file.path, "Click the search button."]
+                     "-o", file.path, appLookup ? "I need Chrome in front of me. Would you bring it up?" : "Click the search button."]
     try say.run()
     say.waitUntilExit()
     guard say.terminationStatus == 0 else { return false }
@@ -31,22 +31,45 @@ import FreefallCore
     defer { provider.close() }
     var ready = false, heard = false, planned = false, finished = false
     var failure: String?
-    provider.voiceError = { failure = $0 }
-    provider.transcript = { [weak provider] text in
-        heard = text.lowercased().contains("search")
-        provider?.submit(instructions: "The blue rectangle is the Search button. Return only click X Y in 320x240 pixels.",
-                         context: text, frame: frame) { response in
-            finished = true
-            guard let response, let cmd = CommandParser.parse(response.trimmingCharacters(in: .whitespacesAndNewlines))?.command,
-                  cmd.verb == "click", let point = cmd.point else { return }
-            planned = (90..<230).contains(point.x) && (90..<150).contains(point.y)
+    let planner = appLookup ? NativePlanner(provider: provider, mode: .background, confirmations: false) : nil
+    defer { planner?.close() }
+    if let planner {
+        planner.observe(frame)
+        planner.resolveApplication = { request, reply in
+            print("Realtime requested a local application lookup")
+            reply(request.resolve(target: nil, bound: nil))
+        }
+        planner.event = { event in
+            switch event.type {
+            case EventType.liveTranscript:
+                heard = event.data["text"]?.string?.lowercased().contains("chrome") == true
+            case EventType.commands:
+                // Observe only. There is deliberately no input executor.
+                planned = event.data["cmds"]?.array?.first?["line"]?.string == #"open "Google Chrome""#
+                finished = true
+            case EventType.error, EventType.say, EventType.confirmRequest: finished = true
+            default: break
+            }
+        }
+    } else {
+        provider.voiceError = { failure = $0 }
+        provider.transcript = { [weak provider] text in
+            heard = text.lowercased().contains("search")
+            provider?.submit(instructions: "The blue rectangle is the Search button. Return only click X Y in 320x240 pixels.",
+                             context: text, frame: frame) { response in
+                finished = true
+                guard let response, let cmd = CommandParser.parse(response.trimmingCharacters(in: .whitespacesAndNewlines))?.command,
+                      cmd.verb == "click", let point = cmd.point else { return }
+                planned = (90..<230).contains(point.x) && (90..<150).contains(point.y)
+            }
         }
     }
     provider.connect(ready: { ready = true }, failed: { failure = $0 })
     for _ in 0..<360 where !ready && failure == nil { try await Task.sleep(for: .milliseconds(100)) }
     guard ready, failure == nil else { print(failure ?? "Handshake timeout"); return false }
     print("OpenAI Realtime connected")
-    provider.listen(true)
+    if let planner { planner.receive(Envelope(type: EventType.liveStart, ts: 0)) }
+    else { provider.listen(true) }
     let audio = Data(count: 14400) + pcm + Data(count: 48000 * 4)
     for offset in stride(from: 0, to: audio.count, by: 1920) {
         if finished || failure != nil { break }

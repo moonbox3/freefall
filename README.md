@@ -94,17 +94,25 @@ To check OpenAI Realtime without using your microphone or screen, run
 `app/build/Freefall.app/Contents/MacOS/Freefall --check-openai-realtime`.
 This optional, billable test uses the saved OpenAI key and sends a synthetic
 voice sample and a generated image to `gpt-realtime-2.1`. It checks the
-proposed coordinates without executing them.
+proposed coordinates without executing them. On a Mac with Google Chrome
+installed, `--check-openai-app-lookup` tests a conversational request using
+the same synthetic setup. It checks the model’s app selection and local
+lookup without launching Chrome.
 
 ### Switching applications
 
 “Go to my T3 Code” or “Switch to TextEdit” looks up a local application
 using running apps, application folders and Spotlight. Freefall recognizes
 a unique release variant such as T3 Code (Nightly). If several variants
-match, specify the full name. After confirmation, a switch brings the
-named app forward without sending mouse or keyboard events. An ordinary
-“open” or “launch” in Background preserves focus. Private mode stays
-restricted to its shared app.
+match, specify the full name. “Open Chrome” brings Google Chrome forward
+without mouse or keyboard events. Say “Open Chrome in the background” to
+preserve focus in Background mode. With **Ask before each desktop action**
+off, an explicitly requested and locally resolved app opens without a prompt.
+For longer requests, the model can ask macOS to look up an app named in
+the instruction. An app name that appears only in a screenshot cannot
+authorize this lookup. Freefall checks the foreground app and passes the
+result with a fresh frame to the next turn. Private mode stays restricted
+to its shared app.
 
 ### Test a dry run
 

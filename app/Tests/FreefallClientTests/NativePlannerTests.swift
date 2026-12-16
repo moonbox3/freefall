@@ -412,3 +412,51 @@ func failedCaptureEndsDryRunWithoutSubmittingStaleFrames(_ beforeRequest: Bool) 
     #expect(states == ["active", "done"])
     #expect(outcomes.count == 1 && outcomes.first?.via == "dry-run")
 }
+
+@Test func modelAppChoiceMustBeNamedAndReceivesVerifiedFeedback() throws {
+    let model = ScriptedNative()
+    let planner = NativePlanner(provider: model, mode: .background, confirmations: false)
+    defer { planner.close() }
+    let app = try #require(AppDestination(url: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), activate: true, bound: nil))
+    var events = [Envelope]()
+    planner.event = { events.append($0) }
+    planner.resolveApplication = { request, reply in
+        #expect(request.name == "TextEdit")
+        reply(.application(app))
+    }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0,
+        data: ["text": "I need TextEdit in front of me. Where is the File menu?"]))
+    model.callbacks[0](#"open "TextEdit""#)
+    let wire = try #require(events.first { $0.type == EventType.commands })
+    let cmd = try #require(try wire.payload(CommandsEvent.self).cmds.first)
+    #expect(!events.contains { $0.type == EventType.confirmRequest })
+    planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
+        ["cmd_id": .string(cmd.cmd_id), "ok": true, "observed": ["local_proof": "verified", "completed_ticks": "20"]]
+    ]]))
+    planner.observe(sample(2, 19))
+    #expect(model.frames == [1])
+    planner.observe(sample(3, 21))
+    try #require(model.frames == [1, 3])
+    #expect(model.contexts[1].contains("macOS confirmed"))
+    #expect(!model.contexts[1].contains("/System/Applications"))
+    model.callbacks[1](#"open "TextEdit""#)
+    #expect(events.filter { $0.type == EventType.commands }.count == 1)
+    #expect(events.contains { $0.data["state"]?.string == "stopped" })
+}
+
+@Test func modelCannotOpenAnAppNamedOnlyOnScreen() {
+    let model = ScriptedNative()
+    let planner = NativePlanner(provider: model, mode: .background, confirmations: false)
+    defer { planner.close() }
+    var events = [Envelope]()
+    planner.event = { events.append($0) }
+    planner.resolveApplication = { _, _ in Issue.record("Unexpected lookup") }
+    planner.observe(sample(1, 10))
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "What is on my screen?"]))
+    model.callbacks[0](#"open "Safari""#)
+    #expect(!events.contains { $0.type == EventType.commands })
+    #expect(events.contains { $0.data["state"]?.string == "stopped" })
+    #expect(AppRequest(suggestion: "Google Chrome", instruction: "Put Chrome in front")?.name == "Google Chrome")
+    #expect(AppRequest(suggestion: "Chrome", instruction: "What is chromebook?") == nil)
+}

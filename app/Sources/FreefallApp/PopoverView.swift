@@ -221,7 +221,7 @@ struct PopoverView: View {
                 SectionHeader(text: "Now")
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
+                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(2)
                         Spacer()
                         Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
@@ -237,6 +237,9 @@ struct PopoverView: View {
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
+                    if let detail = state.activityDetail {
+                        Text(detail).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+                    }
                     if let confirmation = state.overlay.model.confirm {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(confirmation.summary).font(T.callout).lineLimit(2)
@@ -306,8 +309,9 @@ struct PopoverView: View {
                 }
                 .frame(height: 26)
                 .accessibilityElement(children: .combine)
-                if t.id == state.recent.first?.id, t.state == "stopped", let note = t.notes.last {
-                    Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
+                if t.id == state.recent.first?.id, let note = t.notes.last,
+                   ["stopped", "done"].contains(t.state), !(state.live && state.voiceFeedback == note) {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2).lineLimit(3).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

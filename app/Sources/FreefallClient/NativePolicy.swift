@@ -6,7 +6,8 @@ import FreefallCore
 enum NativePolicy {
     enum Decision { case allow, confirm, deny }
 
-    static func decide(_ command: Command, mode: InputMode, confirmations: Bool) -> Decision {
+    static func decide(_ command: Command, mode: InputMode, confirmations: Bool,
+                       destination: AppDestination? = nil) -> Decision {
         if mode == .guide && !command.isGuideSafe { return .deny }
         switch command {
         case .say, .done, .wait, .pointElement, .pointAt, .circle, .arrow, .highlight, .clearInk:
@@ -21,7 +22,10 @@ enum NativePolicy {
             guard !name.contains("/"), !name.contains(":"), !name.contains("~"),
                   OpenTarget.folders[name.lowercased()] == nil else { return .deny }
             if mode == .dryRun { return .allow }
-            return confirmations ? .confirm : .deny
+            if confirmations { return .confirm }
+            // Only an app explicitly named by the user and resolved locally
+            // can launch without review. Model output has no bundle binding.
+            return destination?.name == name ? .allow : .deny
         case .click, .double, .drag, .scroll, .press, .move, .pressElement, .focusElement:
             break
         default:

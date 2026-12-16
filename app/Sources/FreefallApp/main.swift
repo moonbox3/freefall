@@ -279,9 +279,9 @@ final class Hotkey {
 
 let argv = CommandLine.arguments
 let app = NSApplication.shared
-if argv == [argv[0], "--check-openai-realtime"] {
+if argv.count == 2, ["--check-openai-realtime", "--check-openai-app-lookup"].contains(argv[1]) {
     Task { @MainActor in
-        do { exit(try await checkOpenAIRealtime() ? 0 : 1) }
+        do { exit(try await checkOpenAIRealtime(appLookup: argv[1] == "--check-openai-app-lookup") ? 0 : 1) }
         catch { print("Could not run the synthetic voice check."); exit(1) }
     }
     app.run()

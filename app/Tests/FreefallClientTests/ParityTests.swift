@@ -383,3 +383,22 @@ extension Probe: NativeSpeechActivity {}
     #expect(model.state == "done" && model.observations.isEmpty)
     #expect(model.events.filter { $0.type == EventType.commands }.count == 1)
 }
+
+@Test func noPromptsForUserNamedAppsStillRequiresAnExactLocalBinding() throws {
+    let model = Probe()
+    let planner = NativePlanner(provider: model, mode: .background, confirmations: false)
+    defer { planner.close() }
+    let app = try #require(AppDestination(url: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), activate: true, bound: nil))
+    planner.resolveDirect = { _, _, reply in reply(.application(app)) }
+    planner.event = { model.events.append($0) }
+    planner.observe(image(1))
+    model.transcript?("Open TextEdit")
+    let id = try #require(model.events.last?.data["cmds"]?.array?.first?["cmd_id"]?.string)
+    #expect(!model.events.contains { $0.type == EventType.confirmRequest })
+    #expect(planner.approvedDestination(for: id, command: .open(target: "TextEdit"))?.activate == true)
+    #expect(NativePolicy.decide(.open(target: "TextEdit"), mode: .background, confirmations: false) == .deny)
+    #expect(NativePolicy.decide(.open(target: "Other"), mode: .background, confirmations: false, destination: app) == .deny)
+    #expect(NativePolicy.decide(.open(target: "TextEdit"), mode: .guide, confirmations: false, destination: app) == .deny)
+    #expect(NativePolicy.decide(.open(target: "/tmp"), mode: .background, confirmations: false, destination: app) == .deny)
+    #expect(NativePolicy.decide(.click(x: 1, y: 2, button: .left, count: 1), mode: .background, confirmations: false) == .allow)
+}
