@@ -131,6 +131,26 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    @Published var useLocalSpeech: Bool {
+        didSet {
+            defaults.set(useLocalSpeech, forKey: "useLocalSpeech")
+            guard oldValue != useLocalSpeech, usesHTTPPlanner else { return }
+            endLive(notify: true)
+            brainSettingsChanged()
+        }
+    }
+    var usesHTTPPlanner: Bool {
+        guard let url = BrainLaunch.sessionURL(brainURL) else { return false }
+        return ["native://planner", "native://ollama"].contains(url.absoluteString)
+    }
+    var realtimeModel: String { model.hasPrefix("gpt-realtime") ? model : "gpt-realtime-2.1" }
+    var voiceRoute: String {
+        if brainURL.trimmingCharacters(in: .whitespacesAndNewlines) == "native://openai" {
+            return "OpenAI Realtime · " + realtimeModel
+        }
+        if usesHTTPPlanner { return useLocalSpeech ? "Cohere · on this Mac" : "Voice off · Settings → Voice" }
+        return LiveProviders.forApp(liveProvider)
+    }
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
@@ -197,6 +217,7 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
+        useLocalSpeech = d.bool(forKey: "useLocalSpeech")
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
@@ -393,6 +414,8 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        // A new provider needs a new explicit mic click.
+        endLive(notify: true)
         guard brain.running else {
             if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
             return
@@ -421,7 +444,7 @@ final class AppState: ObservableObject {
             cfg.localModel = model.isEmpty ? BrainLaunch.provider(named: provider).defaultModel : model
         }
         if provider == "OpenAI", url.absoluteString == "native://openai" {
-            cfg.localModel = model.hasPrefix("gpt-realtime") ? model : "gpt-realtime-2.1"
+            cfg.localModel = realtimeModel
             cfg.nativeKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         }
         if url.absoluteString == "native://planner" {
@@ -432,6 +455,7 @@ final class AppState: ObservableObject {
                 cfg.nativeKey = { KeychainStore.read(account: account) }
             }
         }
+        cfg.useLocalSpeech = usesHTTPPlanner && useLocalSpeech
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
@@ -465,6 +489,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.interruptHistory()
             self.status = .unreachable(why)
+            self.brainNote = why
             self.failPending(why)
         }
         s.events.liveState = { [weak self, weak s] l in
@@ -633,11 +658,19 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
+    private var voiceConfigured: Bool {
+        guard !usesHTTPPlanner || useLocalSpeech else {
+            overlay.model.showError("Voice is off. Choose a voice provider in Settings → Voice.")
+            return false
+        }
+        return true
+    }
+
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if !on { wantsLive = false; endLive(notify: true); return }
-        guard !live else { return }
+        guard !live, voiceConfigured else { return }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
         guard consent.covers(recipients(includeLive: true)) else {
@@ -678,7 +711,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, voiceConfigured else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected {
             if status != .connecting { connect() }

@@ -287,6 +287,16 @@ struct SettingsView: View {
     var voice: some View {
         Form {
             Section(header: FormHeader("Voice")) {
+                LabeledContent("Listening") { Text(state.voiceRoute).foregroundStyle(P.ink2) }
+                if state.usesHTTPPlanner {
+                    Toggle("Use local Cohere transcription", isOn: $state.useLocalSpeech)
+                        .disabled(state.live || state.listening)
+                    Text("Requires the optional voice model. For OpenAI voice and planning, choose OpenAI and enter native://openai in General.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else if state.brainURL == "native://openai" {
+                    Text("OpenAI receives microphone audio while Live is on or you hold the talk keys. OpenAI transcribes your speech and plans actions. API charges apply.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("Click the mic to start Live mode. Click stop to end it. For one request, hold Control–Space and release to send.").font(T.callout).foregroundStyle(P.ink2)

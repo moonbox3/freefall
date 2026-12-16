@@ -357,14 +357,14 @@ final class NativePlanner {
         case EventType.liveStart: setLive(true)
         case EventType.liveStop: setLive(false)
         case EventType.inputAudioEnd:
-            if let voice { voice.commit() } else { error("Install local speech with make voice-model and restart the native app, or select OpenAI Realtime.") }
+            if let voice { voice.commit() } else { error("Choose OpenAI Realtime or enable an installed local recognizer in Settings → Voice.") }
         default: break
         }
     }
 
     private func setLive(_ enabled: Bool) {
         guard let voice else {
-            emit(EventType.liveState, ["on": false, "error": "Install local speech with make voice-model and restart the native app, or select OpenAI Realtime."])
+            emit(EventType.liveState, ["on": false, "error": "Choose OpenAI Realtime or enable an installed local recognizer in Settings → Voice."])
             return
         }
         if !enabled && listeningForCorrection { finish("Paused", notify: false) }

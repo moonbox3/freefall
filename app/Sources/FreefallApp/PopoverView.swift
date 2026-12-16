@@ -154,7 +154,7 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening") : "Voice and shared screen")
+                Text(state.live && state.liveDetail == "Starting" ? "Connecting…" : state.voiceRoute)
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()

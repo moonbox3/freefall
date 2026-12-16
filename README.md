@@ -68,11 +68,23 @@ enter one of these addresses and press Return. Start in Dry-run.
 
 The native planner runs in the Mac app without a Python process. It uses
 the selected provider's Keychain key with a fixed API endpoint. For Realtime
-select OpenAI and use a `gpt-realtime` model. A non-Realtime model name in
+select OpenAI and use `gpt-realtime-2.1`. A non-Realtime model name in
 that field selects `gpt-realtime-2.1` for this endpoint. Realtime uses
 OpenAI API billing and does not use your ChatGPT plan. A connected Live
 microphone sends audio to OpenAI until you stop it. Use a downloaded
 Ollama vision model for on-device planning.
+
+With `native://openai`, Freefall uses OpenAI Realtime for both voice input
+and visual planning. The session requests OpenAI `gpt-4o-mini-transcribe`
+transcripts and uses semantic turn detection to allow natural pauses.
+The action planner still controls authorization and confirmation. Spoken
+replies use your separate Settings → Voice preference.
+
+To check OpenAI Realtime without using your microphone or screen, run
+`app/build/Freefall.app/Contents/MacOS/Freefall --check-openai-realtime`.
+This optional, billable test uses the saved OpenAI key and sends a synthetic
+voice sample and a generated image to `gpt-realtime-2.1`. It checks the
+proposed coordinates without executing them.
 
 ### Test a dry run
 
@@ -88,8 +100,10 @@ No real input is sent by either test.
 
 Run `make voice-model` once for the optional 503 MiB
 [Cohere Transcribe 2.0 Nano Q8 model](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf).
-Restart the native build and use **⌃Space** or **Live** with `native://planner`
-or `native://ollama`. The decoder looks in `app/.native/models` beside the
+For `native://planner` or `native://ollama`, explicitly enable **Settings →
+Voice → Use local Cohere transcription** after installing the weights.
+Installation alone leaves local transcription off. OpenAI Realtime never
+loads this recognizer or falls back to it. The decoder looks in `app/.native/models` beside the
 build tree. For a moved app, install with
 `app/scripts/voice-model.sh "$HOME/Library/Application Support/Freefall/Models"`.
 An explicit `FREEFALL_SPEECH_MODEL` file path overrides both locations.
@@ -294,7 +308,7 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 
 Click the **mic** or turn on **Live** in Freefall, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
-Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
+Live mode is a preview. Results with real models are still being measured, and the synthetic Realtime check covers a single request.
 
 ## The macOS app
 

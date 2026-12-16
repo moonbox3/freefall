@@ -103,6 +103,7 @@ import FreefallCore
     var image: String?
     var previews: [String] = []
     var referencedAudio = false
+    var turnDetection: JSONValue?
     client.signal = { [weak server] request in
         guard request.url?.absoluteString == "https://api.openai.com/v1/realtime/calls",
               request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only",
@@ -138,6 +139,8 @@ import FreefallCore
             }
             done("old", "stale")
             done(response["metadata"]!["turn"]!, "done \"checked\"")
+        case "session.update":
+            turnDetection = json["session"]?["audio"]?["input"]?["turn_detection"]
         case "input_audio_buffer.append":
             gotAudio = json["audio"]?.string == Data(repeating: 0, count: 4800).base64EncodedString()
         case "input_audio_buffer.commit":
@@ -171,6 +174,13 @@ import FreefallCore
     #expect(speech == "hello")
     #expect(image == "data:image/jpeg;base64,AQI=")
     #expect(answer == "done \"checked\"")
+    provider.listen(true)
+    for _ in 0..<100 where turnDetection == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(turnDetection?["type"]?.string == "semantic_vad")
+    #expect(turnDetection?["eagerness"]?.string == "low")
+    #expect(turnDetection?["create_response"]?.bool == false)
+    #expect(turnDetection?["interrupt_response"]?.bool == false)
+    provider.listen(false)
     #expect(failure == nil)
 }
 #endif

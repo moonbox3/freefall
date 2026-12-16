@@ -84,3 +84,15 @@ func syntheticDesktopSpeech() async throws {
     #expect(error == "No speech recorded")
     #expect(await decoder.calls == 0)
 }
+
+@MainActor @Test func nativeHTTPNeverEnablesInstalledSpeechImplicitly() throws {
+    let conn = BrainConnection(url: try #require(URL(string: "native://planner")),
+                               model: "fixture", mode: .dryRun, vendor: "openai")
+    let planner = try #require(conn.local)
+    defer { planner.close() }
+    var state: JSONValue?
+    planner.event = { if $0.type == EventType.liveState { state = $0.data } }
+    planner.receive(Envelope(type: EventType.liveStart, ts: 0))
+    #expect(state?["on"]?.bool == false)
+    #expect(state?["error"]?.string?.contains("Settings") == true)
+}

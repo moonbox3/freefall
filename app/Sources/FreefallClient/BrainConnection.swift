@@ -35,7 +35,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     let local: NativePlanner?
     init(url: URL, model: String?, mode: InputMode, confirmations: Bool = true, vendor: String? = nil,
-         key: @escaping () -> String? = { nil }) {
+         useLocalSpeech: Bool = false, key: @escaping () -> String? = { nil }) {
         self.url = url
         let provider: NativeProvider?
         switch url.absoluteString {
@@ -52,7 +52,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         default: provider = nil
         }
         local = provider.map { NativePlanner(provider: $0, mode: mode, confirmations: confirmations,
-                                             speech: $0 is NativeVoice ? nil : LocalSpeech.installed()) }
+                                             speech: useLocalSpeech && !($0 is NativeVoice) ? LocalSpeech.installed() : nil) }
     }
     public convenience init(url: URL) { self.init(url: url, model: nil, mode: .dryRun) }
 

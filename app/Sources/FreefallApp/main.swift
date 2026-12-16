@@ -279,7 +279,13 @@ final class Hotkey {
 
 let argv = CommandLine.arguments
 let app = NSApplication.shared
-if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
+if argv == [argv[0], "--check-openai-realtime"] {
+    Task { @MainActor in
+        do { exit(try await checkOpenAIRealtime() ? 0 : 1) }
+        catch { print("Could not run the synthetic voice check."); exit(1) }
+    }
+    app.run()
+} else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
 } else {
     let delegate = AppDelegate()

@@ -5,6 +5,8 @@ import FreefallCore
 public struct SessionConfig {
     public var localModel: String?
     public var nativeVendor: String?
+    /// Finding speech weights on disk never enables transcription.
+    public var useLocalSpeech = false
     public var nativeKey: () -> String? = { nil }
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
     /// Background (acting, pointer untouched) by default; Dry-run on request.
@@ -137,7 +139,8 @@ public final class ClientSession {
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL, model: config.localModel, mode: config.mode,
-                                     confirmations: config.confirmations, vendor: config.nativeVendor, key: config.nativeKey)
+                                     confirmations: config.confirmations, vendor: config.nativeVendor,
+                                     useLocalSpeech: config.useLocalSpeech, key: config.nativeKey)
         history = FrameHistory(staleMs: config.staleMs)
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }

@@ -201,7 +201,10 @@ final class RealtimeProvider: NativeProvider, NativeVoice, NativeStreaming, Nati
     func listen(_ enabled: Bool) {
         clearAudio()
         live = enabled
-        let vad: JSONValue = enabled ? ["type": "server_vad", "create_response": false, "interrupt_response": false] : .null
+        // Let a thought finish across short pauses. Only the planner may
+        // request a response or authorize an action, including during barge-in.
+        let vad: JSONValue = enabled ? ["type": "semantic_vad", "eagerness": "low",
+                                        "create_response": false, "interrupt_response": false] : .null
         send(["type": "session.update", "session": ["type": "realtime", "audio": ["input": ["turn_detection": vad]]]])
     }
 
