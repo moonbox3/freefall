@@ -7,7 +7,7 @@ enum NativePolicy {
     enum Decision { case allow, confirm, deny }
 
     static func decide(_ command: Command, mode: InputMode, confirmations: Bool,
-                       destination: AppDestination? = nil) -> Decision {
+                       destination: NativeDestination? = nil) -> Decision {
         if mode == .guide && !command.isGuideSafe { return .deny }
         switch command {
         case .say, .done, .wait, .pointElement, .pointAt, .circle, .arrow, .highlight, .clearInk:
@@ -18,7 +18,10 @@ enum NativePolicy {
             let denied = #"(?i)rm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|(?:curl|wget)[^|]*\|\s*(?:ba|z)?sh|diskutil\s+erase|csrutil\s+disable"#
             if normalized.range(of: denied, options: .regularExpression) != nil { return .deny }
         case .open(let name):
-            // Native opening is limited to approved application names.
+            if case .web(let site) = destination {
+                guard site.url.absoluteString == name else { return .deny }
+                break
+            }
             guard !name.contains("/"), !name.contains(":"), !name.contains("~"),
                   OpenTarget.folders[name.lowercased()] == nil else { return .deny }
             if mode == .dryRun { return .allow }

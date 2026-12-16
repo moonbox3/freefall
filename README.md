@@ -99,7 +99,16 @@ installed, `--check-openai-app-lookup` tests a conversational request using
 the same synthetic setup. It checks the model’s app selection and local
 lookup without launching Chrome.
 
-### Switching applications
+### Websites and applications
+
+In native mode, say or type “Navigate to bing.com”, “Go to bing dot com”
+or “Open https://example.org/docs”. Freefall sends a single HTTP or HTTPS
+address directly to the default browser without typing or asking the model
+to find the address bar. Bare domains use HTTPS. A successful handoff
+means macOS accepted the address. It does not prove that the page loaded.
+Dry-run simulates the handoff. Guide and Private mode do not open websites.
+For longer tasks the model can select a URL already in your request.
+
 
 “Go to my T3 Code” or “Switch to TextEdit” looks up a local application
 using running apps, application folders and Spotlight. Freefall recognizes

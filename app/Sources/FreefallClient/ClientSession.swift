@@ -111,6 +111,16 @@ public final class ClientSession {
     var preparedDirect: (seq: UInt32, epoch: UUID, text: String, proposal: DirectProposal, expires: Double)?
     var directTargets: [String: DirectTarget] = [:]
     private var directWork: Progress?
+    private var browserTimeout: DispatchWorkItem?
+    var browserDeadline: TimeInterval = 8
+    var openWebsite: (URL, @escaping (Bool) -> Void) -> Void = { url, completion in
+        let options = NSWorkspace.OpenConfiguration()
+        options.activates = true
+        options.promptsUserIfNeeded = false
+        NSWorkspace.shared.open(url, configuration: options) { app, error in
+            DispatchQueue.main.async { completion(app != nil && error == nil) }
+        }
+    }
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
@@ -789,6 +799,30 @@ public final class ClientSession {
         return false
     }
 
+    private func openInBrowser(_ site: WebDestination, command: WireCommand, backend: Executor, ticket: UUID) {
+        // A default browser may be outside the shared application's scope.
+        guard config.captureMode == .screen, config.targetApp == nil, backend.mode != .guide else {
+            finish(command, ExecOutcome(ok: false, error: "off_target_app", via: "none"))
+            return
+        }
+        guard backend.mode != .dryRun else {
+            finish(command, ExecOutcome(ok: true, via: "dry-run"))
+            return
+        }
+        let complete: (Bool?) -> Void = { [weak self] accepted in
+            guard let self, self.generation == ticket, self.inFlight?.cmd_id == command.cmd_id else { return }
+            self.browserTimeout?.cancel()
+            self.browserTimeout = nil
+            let error = accepted == nil ? "handoff_timeout" : "browser_rejected"
+            self.finish(command, ExecOutcome(ok: accepted == true, error: accepted == true ? nil : error,
+                                           via: "workspace", observed: accepted == true ? ["handoff": "accepted"] : [:]))
+        }
+        let timeout = DispatchWorkItem { complete(nil) }
+        browserTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + browserDeadline, execute: timeout)
+        openWebsite(site.url) { complete($0) }
+    }
+
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
@@ -809,14 +843,18 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
-        // An explicit named app switch is bound to the approved bundle.
-        // It has no pixel target and must never fall back to a guessed click.
+        // Both kinds of open require the locally bound destination, not a pixel target.
         if let destination = connection.local?.approvedDestination(for: cmd.cmd_id, command: command) {
-            work.async { [weak self] in
-                let outcome = destination.execute(using: backend)
-                DispatchQueue.main.async {
-                    guard let self, self.generation == ticket else { return }
-                    self.finish(cmd, outcome)
+            switch destination {
+            case .web(let site):
+                openInBrowser(site, command: cmd, backend: backend, ticket: ticket)
+            case .application(let app):
+                work.async { [weak self] in
+                    let outcome = app.execute(using: backend)
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == ticket else { return }
+                        self.finish(cmd, outcome)
+                    }
                 }
             }
             return
@@ -980,6 +1018,8 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         ledger.cancel()
+        browserTimeout?.cancel()
+        browserTimeout = nil
         directWork?.cancel()
         directWork = nil
         directTargets.removeAll()

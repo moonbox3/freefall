@@ -373,7 +373,10 @@ extension Probe: NativeSpeechActivity {}
     #expect(!model.events.contains { $0.type == EventType.commands })
     planner.receive(Envelope(type: EventType.confirmReply, ts: 0, data: [
         "confirm_id": .string(request.confirm_id), "approved": true]))
-    #expect(planner.approvedDestination(for: id, command: command)?.url == app.url)
+    guard case .application(let approved) = planner.approvedDestination(for: id, command: command) else {
+        Issue.record("Missing authorized app"); return
+    }
+    #expect(approved.url == app.url)
     #expect(planner.approvedDestination(for: "other", command: command) == nil)
     #expect(planner.approvedDestination(for: id, command: .open(target: "Safari")) == nil)
     planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
@@ -395,10 +398,51 @@ extension Probe: NativeSpeechActivity {}
     model.transcript?("Open TextEdit")
     let id = try #require(model.events.last?.data["cmds"]?.array?.first?["cmd_id"]?.string)
     #expect(!model.events.contains { $0.type == EventType.confirmRequest })
-    #expect(planner.approvedDestination(for: id, command: .open(target: "TextEdit"))?.activate == true)
+    guard case .application(let approved) = planner.approvedDestination(for: id, command: .open(target: "TextEdit")) else {
+        Issue.record("Missing authorized app"); return
+    }
+    #expect(approved.activate)
     #expect(NativePolicy.decide(.open(target: "TextEdit"), mode: .background, confirmations: false) == .deny)
-    #expect(NativePolicy.decide(.open(target: "Other"), mode: .background, confirmations: false, destination: app) == .deny)
-    #expect(NativePolicy.decide(.open(target: "TextEdit"), mode: .guide, confirmations: false, destination: app) == .deny)
-    #expect(NativePolicy.decide(.open(target: "/tmp"), mode: .background, confirmations: false, destination: app) == .deny)
+    #expect(NativePolicy.decide(.open(target: "Other"), mode: .background, confirmations: false, destination: .application(app)) == .deny)
+    #expect(NativePolicy.decide(.open(target: "TextEdit"), mode: .guide, confirmations: false, destination: .application(app)) == .deny)
+    #expect(NativePolicy.decide(.open(target: "/tmp"), mode: .background, confirmations: false, destination: .application(app)) == .deny)
     #expect(NativePolicy.decide(.click(x: 1, y: 2, button: .left, count: 1), mode: .background, confirmations: false) == .allow)
+}
+
+@Test func spokenWebsiteRequiresNoModelTurnOrScreen() throws {
+    let model = Probe()
+    let planner = NativePlanner(provider: model, mode: .background, confirmations: false)
+    defer { planner.close() }
+    planner.event = { model.events.append($0) }
+    planner.receive(Envelope(type: EventType.liveStart, ts: 0))
+    model.transcript?("Can you take me to Bing dot com?")
+    let event = try #require(model.events.first { $0.type == EventType.commands })
+    let cmd = try #require(try event.payload(CommandsEvent.self).cmds.first)
+    #expect(cmd.line == #"open "https://bing.com""#)
+    #expect(model.observations.isEmpty && !model.events.contains { $0.type == EventType.confirmRequest })
+}
+
+@Test func modelWebsiteMustMatchUserAndCannotRepeat() throws {
+    for target in ["https://elsewhere.org", "https://example.org", "https://example.org/injected"] {
+        let model = Probe()
+        let planner = NativePlanner(provider: model, mode: .background, confirmations: false)
+        defer { planner.close() }
+        planner.event = { model.events.append($0) }
+        planner.observe(image(1))
+        model.transcript?("I need example.org up, then tell me the title")
+        let cb = try #require(model.callbacks.first)
+        cb("open \"\(target)\"")
+        if target == "https://example.org" {
+            let wire = try #require(model.events.first { $0.type == EventType.commands })
+            let cmd = try #require(try wire.payload(CommandsEvent.self).cmds.first)
+            planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
+                ["cmd_id": .string(cmd.cmd_id), "ok": true, "observed": ["handoff": "accepted", "completed_ticks": "15"]]
+            ]]))
+            planner.observe(image(2))
+            try #require(model.callbacks.count == 2)
+            model.callbacks[1]("open \"\(target)\"")
+            #expect(model.events.filter { $0.type == EventType.commands }.count == 1)
+        } else { #expect(!model.events.contains { $0.type == EventType.commands }) }
+        #expect(model.state == "stopped")
+    }
 }

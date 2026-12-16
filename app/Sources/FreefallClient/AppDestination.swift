@@ -145,13 +145,6 @@ struct AppDestination {
         self.fileID = inode
     }
 
-    var line: ParsedLine? {
-        guard let data = try? JSONEncoder().encode(name),
-              let parsed = CommandParser.parse("open " + String(decoding: data, as: UTF8.self)),
-              parsed.command == .open(target: name) else { return nil }
-        return parsed
-    }
-
     func matches(_ app: NSRunningApplication) -> Bool {
         app.bundleIdentifier == bundleID && app.bundleURL?.resolvingSymlinksInPath() == url &&
             (bound == nil || app.processIdentifier == bound?.pid)

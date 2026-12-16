@@ -591,7 +591,7 @@ final class AppState: ObservableObject {
         if effectiveMode == .dryRun && !t.hasPrefix("/") {
             guard demo != .running else { return }
             demo = .idle
-            if !ScreenCapturer.hasPermission {
+            if !ScreenCapturer.hasPermission && WebDestination.directRequest(t) == nil {
                 demo = .failed(Self.screenAccessHint)
                 return
             }
