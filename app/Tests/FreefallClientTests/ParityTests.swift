@@ -354,3 +354,32 @@ extension Probe: NativeSpeechActivity {}
     model.transcript?("Find the search field")
     #expect(model.observations == [1])
 }
+
+@Test func spokenSwitchBindsApprovalAndDoesNotClickOrReplan() throws {
+    let model = Probe()
+    let planner = NativePlanner(provider: model, mode: .background)
+    defer { planner.close() }
+    let app = try #require(AppDestination(url: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), activate: true, bound: nil))
+    planner.resolveDirect = { _, _, reply in reply(.application(app)) }
+    planner.event = { model.events.append($0) }
+    planner.observe(image(1))
+    model.transcript?("Can you go to my TextEdit?")
+    let event = try #require(model.events.last)
+    let request = try event.payload(ConfirmRequest.self)
+    let id = try #require(request.cmd_id)
+    let command = Command.open(target: "TextEdit")
+    #expect(request.summary == "Switch to TextEdit")
+    #expect(planner.approvedDestination(for: id, command: command) == nil)
+    #expect(!model.events.contains { $0.type == EventType.commands })
+    planner.receive(Envelope(type: EventType.confirmReply, ts: 0, data: [
+        "confirm_id": .string(request.confirm_id), "approved": true]))
+    #expect(planner.approvedDestination(for: id, command: command)?.url == app.url)
+    #expect(planner.approvedDestination(for: "other", command: command) == nil)
+    #expect(planner.approvedDestination(for: id, command: .open(target: "Safari")) == nil)
+    planner.receive(Envelope(type: EventType.commandResults, ts: 0, data: ["results": [
+        ["cmd_id": .string(id), "ok": true, "observed": ["local_proof": "verified"]]
+    ]]))
+    planner.observe(image(2))
+    #expect(model.state == "done" && model.observations.isEmpty)
+    #expect(model.events.filter { $0.type == EventType.commands }.count == 1)
+}

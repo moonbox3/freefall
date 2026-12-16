@@ -12,7 +12,15 @@ final class NativePlanner {
     var cursorDemo: (() -> Void)?
     var prepareIntent: ((String, CapturedFrame) -> Void)?
     private var direct: DirectProposal?
+    private var destination: AppDestination?
+
+    func approvedDestination(for id: String, command: Command) -> AppDestination? {
+        guard task != nil, approval == nil, waiting == id, proposed?.command == command,
+              let destination, command == .open(target: destination.name) else { return nil }
+        return destination
+    }
     private var triedDirect = false
+    private var resolvingDirect = false
     private var pointing = VirtualPoint("")
     private var unfinishedSpeech = false
     private var continuingSpeech = false
@@ -226,6 +234,7 @@ final class NativePlanner {
     }
 
     private func cancelTurn() {
+        resolvingDirect = false
         pendingRefresh?.cancel()
         pendingRefresh = nil
         turn = nil
@@ -239,6 +248,7 @@ final class NativePlanner {
     func switchDisplay(to id: UInt32) -> Bool {
         guard !posted else { return false }
         direct = nil
+        destination = nil
         cancelTurn()
         if let waiting { progress(waiting, "cancelled") }
         waiting = nil
@@ -291,7 +301,7 @@ final class NativePlanner {
             verify(summary)
             return
         }
-        if acting, turn != nil, changed, next.sampleTicks != nil {
+        if acting, turn != nil, !resolvingDirect, changed, next.sampleTicks != nil {
             // Collapse bursts to their newest complete picture. This is a
             // replacement request, never a concurrent action authorization.
             let area = change.flatMap { $0.count == 4 ? Double($0[2]) * Double($0[3]) : nil } ?? 0
@@ -381,6 +391,15 @@ final class NativePlanner {
             let ok = result["ok"]?.bool == true
             progress(id, ok ? "acknowledged" : "failed")
             emit(EventType.clockReport, timing.receipt(id, acting: acting && ok))
+            if let destination {
+                guard ok, !acting || result["observed"]?["local_proof"]?.string == "verified" else {
+                    finish("Could not verify \(destination.name). No clicks sent.")
+                    return
+                }
+                if let report = timing.verified() { emit(EventType.clockReport, report) }
+                finish(nil)
+                return
+            }
             if !ok && acting && result["error"]?.string == "stale_target" {
                 if direct != nil { finish("Control changed. Please try again."); return }
                 recoverStale()
@@ -448,6 +467,7 @@ final class NativePlanner {
         continuingSpeech = false
         unfinishedSpeech = spokenRequest && Self.isFragment(text)
         direct = nil
+        destination = nil
         modifier = nil
         triedDirect = !history.isEmpty || ticks != nil
         verifyOnly = false
@@ -529,12 +549,27 @@ final class NativePlanner {
             let token = UUID()
             turn = token
             timing.sent(frame)
+            resolvingDirect = true
             resolveDirect(title, frame) { [weak self] result in
                 guard let self, self.turn == token else { return }
                 self.turn = nil
+                self.resolvingDirect = false
                 switch result {
                 case .fallback: self.planIfReady()
                 case .decline(let message): self.finish(message)
+                case .application(let destination):
+                    guard self.mode != .guide else {
+                        self.emit(EventType.say, ["text": .string("Found " + destination.name + ". Guide mode cannot switch apps.")])
+                        self.finish(nil)
+                        return
+                    }
+                    guard let line = destination.line else { self.finish("Invalid application name."); return }
+                    self.destination = destination
+                    self.basis = self.frame?.seq ?? frame.seq
+                    self.display = frame.display.id
+                    self.timing.ready()
+                    self.lines = [line]
+                    self.dispatchNext()
                 case .proposal(let direct):
                     guard self.latestChange <= frame.seq else { self.finish("Screen changed. Please try again."); return }
                     self.direct = direct
@@ -690,7 +725,13 @@ final class NativePlanner {
             let id = UUID().uuidString
             approval = id
             emit(EventType.labelUpdated, ["label": "Waiting for you"])
-            let summary = (modifier.map { $0 + " + " } ?? "") + next.raw + (direct.map { " · " + $0.description } ?? "")
+            let summary: String
+            if let destination { summary = mode == .drive ? "Switch to " + destination.name : destination.summary }
+            else if case .click(let x, let y, .left, 1) = cmd, modifier == nil {
+                summary = "Click at (\(x), \(y))"
+            } else {
+                summary = (modifier.map { $0 + " + " } ?? "") + next.raw + (direct.map { " · " + $0.description } ?? "")
+            }
             emit(EventType.confirmRequest, ["confirm_id": .string(id), "cmd_id": .string(key),
                                             "summary": .string(summary), "countdown_s": 10])
         } else { dispatchApproved() }
@@ -740,6 +781,7 @@ final class NativePlanner {
     private func finish(_ failure: String?, notify: Bool = true) {
         guard let id = task else { return }
         task = nil
+        destination = nil
         direct = nil
         verifyOnly = false
         listeningForCorrection = false

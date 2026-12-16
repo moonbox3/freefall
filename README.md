@@ -96,6 +96,16 @@ This optional, billable test uses the saved OpenAI key and sends a synthetic
 voice sample and a generated image to `gpt-realtime-2.1`. It checks the
 proposed coordinates without executing them.
 
+### Switching applications
+
+“Go to my T3 Code” or “Switch to TextEdit” looks up a local application
+using running apps, application folders and Spotlight. Freefall recognizes
+a unique release variant such as T3 Code (Nightly). If several variants
+match, specify the full name. After confirmation, a switch brings the
+named app forward without sending mouse or keyboard events. An ordinary
+“open” or “launch” in Background preserves focus. Private mode stays
+restricted to its shared app.
+
 ### Test a dry run
 
 Open the Freefall menu and choose **Dry-run**. **Test cursor** plans a scroll

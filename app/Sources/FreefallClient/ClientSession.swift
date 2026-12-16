@@ -806,6 +806,18 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
+        // An explicit named app switch is bound to the approved bundle.
+        // It has no pixel target and must never fall back to a guessed click.
+        if let destination = connection.local?.approvedDestination(for: cmd.cmd_id, command: command) {
+            work.async { [weak self] in
+                let outcome = destination.execute(using: backend)
+                DispatchQueue.main.async {
+                    guard let self, self.generation == ticket else { return }
+                    self.finish(cmd, outcome)
+                }
+            }
+            return
+        }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)
             return
