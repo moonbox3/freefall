@@ -15,6 +15,31 @@ final class NativePlanner {
     private var verifyOnly = false
     private let sessionID = UUID().uuidString
     private var frame: CapturedFrame?
+    private var captureFailure: String?
+    private var firstFrameTimeout: DispatchWorkItem?
+    var firstFrameWait: TimeInterval = 8
+
+    func captureStarted() {
+        captureFailure = nil
+        frame = nil
+    }
+
+    func captureFailed(_ reason: String) {
+        captureFailure = reason
+        frame = nil
+        evidence = nil
+        if task != nil { finish(reason) }
+    }
+
+    private func awaitFirstFrame(_ id: String) {
+        if let captureFailure { finish(captureFailure); return }
+        let expiry = DispatchWorkItem { [weak self] in
+            guard let self, self.task == id, self.frame == nil else { return }
+            self.finish("No screen frame arrived. Check Screen Recording and the shared window, then reconnect.")
+        }
+        firstFrameTimeout = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + firstFrameWait, execute: expiry)
+    }
     private var evidence: CapturedFrame?
     private var evidenceTimeout: DispatchWorkItem?
     private var deadline: DispatchWorkItem?
@@ -194,6 +219,9 @@ final class NativePlanner {
         let changed = geometryChanged || change?.isEmpty == false ||
             (change == nil && next.sampleTicks != nil && frame?.jpeg != next.jpeg)
         if changed { latestChange = next.seq }
+        firstFrameTimeout?.cancel()
+        firstFrameTimeout = nil
+        captureFailure = nil
         frame = next
         guard task != nil else { return }
         if let summary = verification, changed, next.sampleTicks != nil {
@@ -369,7 +397,8 @@ final class NativePlanner {
         }
         deadline = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 180, execute: timeout)
-        planIfReady()
+        if frame == nil { awaitFirstFrame(id) }
+        else { planIfReady() }
     }
 
     private func requireEvidence(after ticks: UInt64) {
@@ -617,6 +646,8 @@ final class NativePlanner {
         verification = nil
         streaming?.referenceJPEG = nil
         deadline?.cancel()
+        firstFrameTimeout?.cancel()
+        firstFrameTimeout = nil
         evidenceTimeout?.cancel()
         evidence = nil
         after = nil

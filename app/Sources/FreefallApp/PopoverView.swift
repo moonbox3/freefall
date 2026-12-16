@@ -151,12 +151,40 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            liveToggle.padding(.bottom, 3).disabled(state.demo == .running)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+                .disabled(state.demo == .running)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
+            if state.mode == .dryRun && !state.live {
+                HStack(spacing: 12) {
+                    Button("Test cursor") { state.runInstantDemo() }
+                        .help("Simulate a scroll locally without reading the screen.")
+                    Button("Test screen") { state.runDemo() }
+                        .help("Send a screenshot to the selected planner for a dry run.")
+                }
+                .buttonStyle(SecondaryButton())
+                .disabled(state.current != nil || state.demo == .running)
+                switch state.demo {
+                case .running:
+                    Text("Waiting for a plan…").font(T.callout).foregroundStyle(P.ink2)
+                case .failed(let reason):
+                    Text(reason).font(T.callout).foregroundStyle(P.cutaway).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !ScreenCapturer.hasPermission {
+                        Button("Open Screen Recording settings") { PermissionsModel.open("Privacy_ScreenCapture") }
+                            .buttonStyle(LinkButton())
+                    } else {
+                        Button("Open Freefall settings", action: openSettings).buttonStyle(LinkButton())
+                    }
+                case .done(let count, let said):
+                    Text(said.isEmpty ? "Planned \(count) steps. No input sent." : said)
+                        .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
+                case .idle: EmptyView()
+                }
+            }
         }
     }
 

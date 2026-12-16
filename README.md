@@ -74,6 +74,16 @@ OpenAI API billing and does not use your ChatGPT plan. A connected Live
 microphone sends audio to OpenAI until you stop it. Use a downloaded
 Ollama vision model for on-device planning.
 
+### Test a dry run
+
+Open the Freefall menu and choose **Dry-run**. **Test cursor** plans a scroll
+at the center of the display and moves only Freefall’s overlay. It needs no
+screen pixels or API key. Typing `scroll down` in Dry-run uses the same preview.
+**Test screen** asks the selected provider about a button in the shared view.
+It needs Screen Recording access for the current build. If capture fails, the
+app shows the failure or reports a missing first frame after eight seconds.
+No real input is sent by either test.
+
 ### Local voice and direct controls
 
 Run `make voice-model` once for the optional 503 MiB

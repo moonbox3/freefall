@@ -219,6 +219,7 @@ public final class ClientSession {
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
+        captureEpoch = UUID()
         capturing = true  // no more retries
         capturer?.stop()
         tap?.stop()
@@ -244,6 +245,7 @@ public final class ClientSession {
     func startCapture() {
         let epoch = UUID()
         captureEpoch = epoch
+        connection.local?.captureStarted()
         readingElements = false
         pendingElements = nil
         lastTable = nil
@@ -261,8 +263,7 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 guard let self, self.captureEpoch == epoch else { return }
-                self.events.log(e)
-                if e.contains("target app exited") { self.capturing = false }
+                self.captureStopped(e)
             }
         }
         capturer = c
@@ -271,12 +272,27 @@ public final class ClientSession {
             do { try await c.start() } catch {
                 await MainActor.run {
                     guard self.captureEpoch == epoch else { return }
-                    self.capturing = false
-                    self.events.log("capture failed: \(error.localizedDescription)")
+                    self.captureStopped("Capture failed: " + error.localizedDescription)
                 }
             }
         }
         watchTargetApp()
+    }
+
+    private func captureStopped(_ detail: String) {
+        captureEpoch = UUID() // queued frames from the failed stream cannot restart planning
+        capturing = false
+        events.log(detail)
+        guard let planner = connection.local else { return }
+        let message: String
+        if !ScreenCapturer.hasPermission {
+            message = "Allow Freefall in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Freefall."
+        } else if config.captureMode == .app {
+            message = "Open the shared app’s window and check Settings → Privacy, then retry."
+        } else {
+            message = "Screen capture stopped. Reconnect Freefall and check the selected display."
+        }
+        planner.captureFailed(message)
     }
 
     /// False when target-app capture refused (app not on screen yet) or the

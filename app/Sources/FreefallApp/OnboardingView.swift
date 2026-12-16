@@ -251,7 +251,7 @@ struct OnboardingView: View {
             case .idle:
                 Image(systemName: hasKey ? "eye" : "bolt").foregroundStyle(P.ink3).font(.system(size: 12))
                 Text(hasKey ? "Model: \(state.providerSpec)"
-                     : "No key yet? Instant commands like \u{201C}scroll down\u{201D} and \u{201C}next tab\u{201D} need no model.")
+                     : "Try a local scroll preview without a key or screen access.")
                     .font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
             case .running:
                 ProgressView().controlSize(.mini)
@@ -260,8 +260,7 @@ struct OnboardingView: View {
             case .done(let n, let said):
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
                 if state.demoInstant {
-                    Text("\u{201C}\(AppState.instantDemoText)\u{201D} ran instantly: no model, no key, no network. "
-                         + "Dry run, so nothing moved. Try \u{201C}next tab\u{201D} or \u{201C}zoom in\u{201D} any time.")
+                    Text("Freefall simulated a scroll locally. No screen capture or model request was needed.")
                         .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
                 } else {
                     Text((said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked or typed.")
@@ -269,7 +268,10 @@ struct OnboardingView: View {
                 }
             case .failed(let why):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(P.cutaway).font(.system(size: 12))
-                Text(why).font(T.callout).foregroundStyle(P.ink2).lineLimit(2).textSelection(.enabled)
+                Text(why).font(T.callout).foregroundStyle(P.ink2).lineLimit(3).textSelection(.enabled)
+                if !ScreenCapturer.hasPermission {
+                    Button("Settings") { PermissionsModel.open("Privacy_ScreenCapture") }.buttonStyle(LinkButton())
+                }
             }
         }
         .frame(minHeight: 34, alignment: .topLeading)

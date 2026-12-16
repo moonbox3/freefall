@@ -529,6 +529,19 @@ final class AppState: ObservableObject {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if handleRecordingCommand(t) { draft = ""; return }
+        if effectiveMode == .dryRun, t.lowercased() == Self.instantDemoText, current == nil, !live, demo != .running {
+            runInstantDemo()
+            draft = ""
+            return
+        }
+        if effectiveMode == .dryRun && !t.hasPrefix("/") {
+            guard demo != .running else { return }
+            demo = .idle
+            if !ScreenCapturer.hasPermission {
+                demo = .failed(Self.screenAccessHint)
+                return
+            }
+        }
         if let session, status == .connected, disclosureAccepted {
             submit(t, to: session)
         } else {
@@ -544,15 +557,20 @@ final class AppState: ObservableObject {
     var demoSaid = ""
     var demoTaskID: String?
 
-    /// A safe first run: a dry-run session (nothing is posted to any app) with
-    /// the picked model, or the scripted Demo model when no key is set.
+    static let screenAccessHint = "Allow Screen Recording for this Freefall build in System Settings, then reopen Freefall."
+
     func runDemo() {
+        guard current == nil, demo != .running, !live else { return }
+        demoInstant = false
+        if !ScreenCapturer.hasPermission {
+            demo = .failed(Self.screenAccessHint)
+            return
+        }
         if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
+            demo = .failed(missing)
             return
         }
         demo = .running
-        demoInstant = false
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
@@ -560,20 +578,28 @@ final class AppState: ObservableObject {
         connect()
     }
 
-    /// The first value moment, before any key: an instant command in a dry
-    /// run. The brain matches "scroll down" before any model call, so it
-    /// works with no model key and makes no network call.
+    /// A local preview has no screenshot or model dependency. The display
+    /// bounds suffice to plan the fixed scroll with the recording executor.
     var demoInstant = false
     static let instantDemoText = "scroll down"
 
+    static func previewScroll(on display: DisplayGeometry) -> ExecOutcome {
+        let w = max(1, Int(display.widthPt)), h = max(1, Int(display.heightPt))
+        let mapping = Mapping(shotW: w, shotH: h, display: display)
+        return Executor(mode: .dryRun).execute(.scroll(x: w / 2, y: h / 2, dx: 0, dy: -120), mapping: mapping)
+    }
+
     func runInstantDemo() {
-        demo = .running
+        guard current == nil, demo != .running, !live else { return }
         demoInstant = true
-        demoSaid = ""
-        demoTaskID = nil
-        forcedMode = .dryRun
-        pendingText = [Self.instantDemoText]
-        connect()
+        let result = Self.previewScroll(on: Displays.containing(Displays.pointer) ?? Displays.main)
+        guard result.ok, result.via == "dry-run", !result.planned.isEmpty, let point = result.cursor else {
+            demo = .failed("Could not plan the scroll on this display.")
+            return
+        }
+        overlay.model.point(to: point, hold: 2)
+        overlay.model.say("Scroll down here · Dry-run")
+        demo = .done(planned: 1, said: showBuddy ? "Scroll simulated. No input sent." : "Scroll simulated. The virtual cursor is hidden in Settings.")
     }
 
     /// Called from task updates; finishes the demo and returns to the chosen mode.
@@ -585,7 +611,14 @@ final class AppState: ObservableObject {
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
             : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
         forcedMode = nil
-        connect()
+        // Keep the tested session in Dry-run. Reconnect only if the user's
+        // chosen mode differs, and never loop back into a failed capture.
+        if effectiveMode != .dryRun || t.state == "stopped" {
+            session?.close()
+            session = nil
+            status = .off
+            brainNote = nil
+        }
     }
 
     func stop() {
@@ -701,6 +734,9 @@ final class AppState: ObservableObject {
             tasks.insert(row, at: 0)
         }
         persistHistory()
+        if demo != .running, effectiveMode == .dryRun, t.state == "stopped", let reason = t.notes?.last {
+            demo = .failed(reason)
+        }
         demoProgress(t)
     }
 

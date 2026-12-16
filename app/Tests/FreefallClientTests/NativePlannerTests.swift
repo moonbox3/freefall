@@ -348,3 +348,67 @@ func openAIDryRunReportsStatusAndNeverPosts(_ ok: Bool) async throws {
     let cmd = try #require(try event.payload(CommandsEvent.self).cmds.first)
     #expect(model.frames.isEmpty && cmd.mode == "dry-run" && cmd.line.hasPrefix("scroll "))
 }
+
+@MainActor @Test(arguments: [true, false])
+func failedCaptureEndsDryRunWithoutSubmittingStaleFrames(_ beforeRequest: Bool) throws {
+    let provider = ScriptedNative()
+    let planner = NativePlanner(provider: provider, mode: .dryRun)
+    defer { planner.close() }
+    var events: [Envelope] = []
+    planner.event = { events.append($0) }
+    if beforeRequest {
+        planner.observe(sample(1, 1))
+        planner.captureFailed("Screen Recording required")
+    }
+    let request = Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "Find the button"])
+    planner.receive(request)
+    if !beforeRequest { planner.captureFailed("Screen Recording required") }
+    let failure = try #require(events.first { $0.data["state"]?.string == "stopped" })
+    #expect(try failure.payload(TaskUpdated.self).notes == ["Screen Recording required"])
+    #expect(provider.frames.isEmpty)
+    planner.captureStarted()
+    planner.receive(request)
+    planner.observe(sample(2, 2))
+    #expect(provider.frames == [2])
+}
+
+@MainActor @Test func missingFirstFrameHasItsOwnDeadline() async throws {
+    let provider = ScriptedNative()
+    let planner = NativePlanner(provider: provider, mode: .dryRun)
+    defer { planner.close() }
+    var events: [Envelope] = []
+    planner.event = { events.append($0) }
+    planner.firstFrameWait = 0.01
+    planner.receive(Envelope(type: EventType.inputTextAppend, ts: 0, data: ["text": "Find a button"]))
+    for _ in 0..<100 where !events.contains(where: { $0.data["state"]?.string == "stopped" }) {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let failure = try #require(events.first { $0.data["state"]?.string == "stopped" })
+    #expect(try failure.payload(TaskUpdated.self).notes?.first?.contains("No screen frame") == true)
+    planner.observe(sample(1, 3))
+    #expect(provider.frames.isEmpty)
+}
+
+@MainActor @Test func dryRunDispatchesThroughRealSessionWithSyntheticFrame() async throws {
+    var config = SessionConfig()
+    config.mode = .dryRun
+    config.captureEnabled = false
+    config.brainURL = try #require(URL(string: "native://planner"))
+    config.localModel = "fixture"
+    config.nativeVendor = "openai"
+    config.nativeKey = { Issue.record("Unexpected provider request"); return nil }
+    let session = ClientSession(config: config)
+    defer { session.close() }
+    var outcomes: [ExecOutcome] = []
+    var states: [String] = []
+    session.events.task = { states.append($0.state) }
+    session.events.commandDone = { _, outcome in outcomes.append(outcome) }
+    session.connection.onEvent = { [weak session] in session?.handle($0) }
+    session.connection.onOpen = { [weak session] in session?.opened() }
+    session.connection.connect()
+    session.sendText("scroll down")
+    session.sendFrame(sample(1, 10))
+    for _ in 0..<100 where !states.contains("done") { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(states == ["active", "done"])
+    #expect(outcomes.count == 1 && outcomes.first?.via == "dry-run")
+}
