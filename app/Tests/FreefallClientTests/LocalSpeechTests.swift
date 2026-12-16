@@ -52,16 +52,25 @@ func syntheticDesktopSpeech() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["FREEFALL_SYNTHETIC_PCM"])
     let samples = try Data(contentsOf: URL(fileURLWithPath: path))
     let voice = LocalSpeech(decoder: CohereDecoder(try #require(CohereDecoder.installed())))
-    var received: String?
+    var received: [String] = []
     var started = 0
     voice.listen(true)
-    voice.transcript = { received = $0 }
+    voice.transcript = { received.append($0) }
     voice.speechBegan = { started += 1 }
-    voice.append(samples + Data(count: 48000))
-    for _ in 0..<500 where received == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-    print("Synthetic transcript", received ?? "none")
-    #expect(started == 1)
-    #expect(received?.lowercased().contains("search") == true)
+    let utterance = samples + Data(count: 48000)
+    for turn in 1...2 {
+        voice.append(utterance)
+        for _ in 0..<500 where received.count < turn { try await Task.sleep(nanoseconds: 20_000_000) }
+        try #require(received.count == turn)
+        #expect(received[turn - 1].lowercased().contains("search"))
+    }
+    #expect(started == 2)
+    print("Synthetic transcripts", received)
+    voice.listen(false)
+    voice.append(utterance)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(received.count == 2)
+    voice.clearAudio()
 }
 #endif
 

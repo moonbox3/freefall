@@ -289,7 +289,7 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Click the mic to start Live mode. Click stop to end it. For one request, hold Control–Space and release to send.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)

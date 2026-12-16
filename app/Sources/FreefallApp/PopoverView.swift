@@ -98,20 +98,30 @@ struct PopoverView: View {
         }
     }
 
+    // Both controls reflect the session. Only the global shortcut owns
+    // a push-to-talk recording and commits it on key release.
+    private var continuousListening: Binding<Bool> {
+        Binding(get: { state.live }, set: { state.setLive($0) })
+    }
+
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button { continuousListening.wrappedValue.toggle() } label: {
+                let active = state.live || state.listening
                 ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+                    Circle().fill(active ? P.canopy : Color.clear)
+                    Circle().stroke(active ? Color.clear : P.canopy, lineWidth: 1.2)
+                    Image(systemName: state.live ? "stop.fill" : "mic.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(active ? .white : P.canopy)
                 }
                 .frame(width: 28, height: 28)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(Freefall.talkShortcut)")
+            .disabled(!state.live && (state.listening || state.demo == .running))
+            .accessibilityLabel(state.live ? "Stop continuous listening" : "Start continuous listening")
+            .help(state.live ? "Stop listening" : "Start Live mode. Click again to stop listening.")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -126,32 +136,29 @@ struct PopoverView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// The talk shortcut, in words, right under the field (users asked for a
-    /// shortcut that already existed), plus the instant commands.
     var talkHint: some View {
-        HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
-            Keycap(text: Freefall.talkShortcut)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
-            Spacer(minLength: 4)
-            Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-                .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+        HStack(spacing: 5) {
+            if state.live {
+                Text("Listening continuously. Click stop to turn off the mic.")
+            } else if state.listening {
+                Text("Release Control–Space to send.")
+            } else {
+                Text("Click the mic to listen continuously.")
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: \(Freefall.talkShortcutWords), from any app")
+        .font(T.caption).foregroundStyle(P.ink2)
     }
 
     /// Live: always-on voice + screen session (README: Live mode).
     var liveToggle: some View {
         HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(state.live ? (state.liveDetail ?? "Listening") : "Voice and shared screen")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
+            Toggle("", isOn: continuousListening)
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 .accessibilityLabel("Live mode")
         }
@@ -159,7 +166,7 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3).disabled(state.demo == .running)
+            liveToggle.padding(.bottom, 3).disabled(!state.live && (state.listening || state.demo == .running))
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
                 .disabled(state.demo == .running)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide

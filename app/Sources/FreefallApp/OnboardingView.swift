@@ -97,7 +97,7 @@ struct OnboardingView: View {
     var copy: Copy {
         switch page {
         case .microphone:
-            return Copy(title: "Let Freefall hear you", body: "Freefall hears you while you hold the talk keys, and all the time in Live mode. Your voice goes to the model you pick.",
+            return Copy(title: "Let Freefall hear you", body: "Click the mic to start continuous listening. Click stop to turn it off. Your voice provider depends on your settings.",
                         pane: "Privacy_Microphone", waiting: "Waiting for Microphone")
         case .screen:
             return Copy(title: "Let Freefall see your screen", body: "While it is running, Freefall streams your whole screen to the model you pick, so it can see what you see and where to click.",
@@ -114,7 +114,7 @@ struct OnboardingView: View {
             return Copy(title: "Try a dry run", body: "Freefall looks at your screen and plans its steps. Dry run: it draws where it would act and clicks nothing.",
                         pane: "", waiting: "")
         case .sayHi:
-            return Copy(title: "Say hi", body: "Hold \(Freefall.talkShortcut) and say hello. Let go when you are done.", pane: "", waiting: "")
+            return Copy(title: "Say hi", body: "In Freefall, click the mic once to listen continuously. Click stop when you’re done.", pane: "", waiting: "")
         }
     }
 
@@ -137,8 +137,8 @@ struct OnboardingView: View {
                 Text("+").font(T.body).foregroundStyle(P.ink3)
                 keycap(nil, "space", lit: state.listening, wide: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Your talk shortcut").font(T.label).foregroundStyle(P.ink)
-                    Text("Works in any app. Also shown in the menu bar menu and Settings > Shortcuts.")
+                    Text("Optional push to talk").font(T.label).foregroundStyle(P.ink)
+                    Text("Hold for one request from any app. Release to send.")
                         .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, 6)

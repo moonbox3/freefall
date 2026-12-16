@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         item.button?.setAccessibilityLabel("Freefall")
-        item.button?.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk"
+        item.button?.toolTip = "Freefall: click the mic for continuous listening"
         statusItem = item
 
         popover.behavior = .transient
@@ -122,17 +122,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let word = state.label == .idle ? "" : ", \(state.label.word)"
+        let micHint = state.live ? "Mic on. Click stop to end Live mode." : "Click the mic for continuous listening."
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(Freefall.talkShortcut) to talk."
+            b.title = (state.live ? " Mic on · " : " ") + state.menuBarTitle
+            b.toolTip = "\(state.sendingText). " + micHint
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk. Not sending anything."
+            item.length = state.live ? NSStatusItem.variableLength : NSStatusItem.squareLength
+            b.title = state.live ? " Mic on" : ""
+            b.imagePosition = state.live ? .imageLeading : .imageOnly
+            b.toolTip = micHint
             b.setAccessibilityLabel("Freefall\(word)")
         }
     }

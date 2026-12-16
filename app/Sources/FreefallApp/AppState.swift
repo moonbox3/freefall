@@ -47,6 +47,7 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode != oldValue && live { endLive(notify: true) }
             if mode != oldValue, let active = session {
                 interruptHistory()
                 active.close()
@@ -346,6 +347,7 @@ final class AppState: ObservableObject {
         session = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
+            endLive(notify: false)
             status = .off
             needsDisclosure = true
             showDisclosure()
@@ -402,6 +404,7 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
+        endLive(notify: false)
         pendingText.removeAll()
         if demo == .running {
             demo = .failed(why)
@@ -463,7 +466,6 @@ final class AppState: ObservableObject {
             self.interruptHistory()
             self.status = .unreachable(why)
             self.failPending(why)
-            if self.live { self.endLive(notify: false) }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -634,8 +636,8 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        guard !live else { return }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
         guard consent.covers(recipients(includeLive: true)) else {
@@ -644,7 +646,8 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        if listening { stopListening() }
+        guard !listening, demo != .running else { return }
+        session?.stopSpeaking()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self, self.live else { return }
