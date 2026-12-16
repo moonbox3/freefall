@@ -23,6 +23,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @State var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
+    @StateObject private var permissions = PermissionsModel()
 
     var body: some View {
         NavigationSplitView {
@@ -59,6 +60,18 @@ struct SettingsView: View {
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
+        .onAppear { refreshPermissions() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if pane == .privacy { refreshPermissions() }
+        }
+    }
+
+    private func refreshPermissions() {
+        permissions.refresh()
+        mic.refresh()
     }
 
     var general: some View {
@@ -155,7 +168,7 @@ struct SettingsView: View {
             case .connected: return ("Connected", P.landed)
             case .connecting: return ("Connecting", P.hold)
             case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Not connected", P.ink3)
+            case .off: return (permissions.idleStatus, P.ink3)
             }
         }()
         return HStack(spacing: 5) {
@@ -224,10 +237,10 @@ struct SettingsView: View {
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
+                permissionRow("Screen Recording", permissions.screen) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
-                permissionRow("Accessibility", AXIsProcessTrusted()) {
+                permissionRow("Accessibility", permissions.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
                 permissionRow("Microphone", mic.status == .authorized,
@@ -235,9 +248,11 @@ struct SettingsView: View {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    mic.refresh()
+                HStack(alignment: .top, spacing: 12) {
+                    Text("Access for this build. If a switch is already on, quit and reopen Freefall after granting access.")
+                        .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Recheck", action: refreshPermissions)
                 }
             }
         }
@@ -253,8 +268,8 @@ struct SettingsView: View {
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
         LabeledContent(name) {
             HStack {
-                Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button(button, action: action)
+                Text(ok ? "Allowed" : "No access").foregroundStyle(ok ? P.landed : P.ink2)
+                Button(button, action: action).accessibilityLabel(button + " " + name)
             }
         }
     }

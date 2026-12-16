@@ -8,6 +8,7 @@ struct PopoverView: View {
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
+    @StateObject private var permissions = PermissionsModel()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,12 +32,19 @@ struct PopoverView: View {
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
         .frame(width: 360)
+        .onAppear { permissions.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            permissions.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if state.status == .off { permissions.refresh() }
+        }
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
     }
 
     var statusText: (String, Color) {
         switch state.status {
-        case .off: return ("Not connected", P.ink3)
+        case .off: return (permissions.idleStatus, P.ink3)
         case .connecting: return ("Connecting", P.hold)
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:

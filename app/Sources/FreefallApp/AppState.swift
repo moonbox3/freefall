@@ -802,8 +802,25 @@ extension Step {
 
 /// Permission checks; none of these prompt.
 final class PermissionsModel: ObservableObject {
-    @Published var screen = CGPreflightScreenCaptureAccess()
-    @Published var accessibility = AXIsProcessTrusted()
+    @Published private(set) var screen: Bool
+    @Published private(set) var accessibility: Bool
+    private let checkScreen: () -> Bool
+    private let checkAccessibility: () -> Bool
+
+    init(checkScreen: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+         checkAccessibility: @escaping () -> Bool = { AXIsProcessTrusted() }) {
+        self.checkScreen = checkScreen
+        self.checkAccessibility = checkAccessibility
+        screen = checkScreen()
+        accessibility = checkAccessibility()
+    }
+
+    var idleStatus: String {
+        if !screen { return "Screen access needed" }
+        if !accessibility { return "Accessibility needed" }
+        return "Not connected"
+    }
+
     // Microphone state lives in MicrophonePermission (FreefallClient/Audio.swift).
     private var timer: Timer?
 
@@ -817,8 +834,10 @@ final class PermissionsModel: ObservableObject {
         timer = nil
     }
     func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
+        let currentScreen = checkScreen()
+        let currentAccessibility = checkAccessibility()
+        if screen != currentScreen { screen = currentScreen }
+        if accessibility != currentAccessibility { accessibility = currentAccessibility }
     }
     static func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.
